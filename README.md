@@ -9,8 +9,8 @@ SunoDobara helps people retell important conversations and review possible actio
 Docker Compose is the supported all-in-one run path:
 
 ```powershell
-Copy-Item .env.example .env
-# Fill provider keys/model values in .env if available.
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# Fill SARVAM_API_KEY in .env before using live provider calls.
 docker compose up --build
 ```
 
@@ -20,12 +20,11 @@ The web image uses Flutter `3.27.1`, Nginx, and a version-matched Drift SQLite W
 
 ## Provider setup
 
-Copy `.env.example` to `.env` and set:
+Set only `SARVAM_API_KEY` in the root `.env` file. The same Sarvam key is used for speech-to-text, chat extraction, and text-to-speech. Defaults are Saaras v4 (`codemix`), Sarvam-105B Conversations, and Bulbul v4 Flash with Hindi and English conversational voices.
 
-- `SARVAM_API_KEY` for Sarvam `saaras:v4` codemix speech-to-text and Sarvam `bulbul:v3` speech fallback.
-- `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` together for OpenAI-compatible JSON chat extraction. The provider and model fields in the request specification were placeholders, so no provider/model is preconfigured.
+The backend loads the root `.env` for local runs. Docker Compose reads that same file and passes the variables to the backend container; the key is not copied into either image. `.env` is ignored by Git. The backend does not log keys, audio, or transcripts. Audio and transcripts are sent to Sarvam only for the corresponding configured API call.
 
-Never commit `.env`. The backend does not log keys, audio, or transcripts. Audio is submitted to Sarvam only when its key is configured; LLM extraction submits transcript text only when all LLM settings are present.
+The integration follows Sarvam's current [Saaras v4](https://docs.sarvam.ai/api-reference/speech-to-text/transcribe), [Chat Completions v1](https://docs.sarvam.ai/api-reference/chat/chat-completions-v1), [Bulbul REST TTS](https://docs.sarvam.ai/api-reference/text-to-speech/convert), and [API authentication](https://docs.sarvam.ai/api-reference/authentication) references.
 
 ## Local development and tests
 

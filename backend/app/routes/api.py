@@ -33,7 +33,7 @@ async def transcribe_audio(file: UploadFile = File(...)):
 
 @router.post("/extract")
 async def extract_actions(request: ExtractRequest):
-    if not settings.llm_api_key or not settings.llm_model:
+    if not settings.sarvam_api_key:
         result = sample_extraction()
         result.context = "Sample mode — this is an example, not analysis of your recording."
         return result
@@ -42,7 +42,7 @@ async def extract_actions(request: ExtractRequest):
 
 @router.post("/answer")
 async def answer_question(request: AnswerRequest):
-    if not settings.llm_api_key or not settings.llm_model:
+    if not settings.sarvam_api_key:
         result = sample_extraction()
         result.context = "Sample mode — answers are not analyzed without a configured model."
         return result

@@ -46,11 +46,16 @@ async def transcribe(chunks: list[tuple[bytes, str]]) -> tuple[str, str, bool]:
                 result = response.json()
             except ValueError as exc:
                 raise HTTPException(502, f"Transcription returned an invalid response for segment {index}; retry the recording.") from exc
-            text = result.get("transcript", "").strip()
+            if not isinstance(result, dict):
+                raise HTTPException(502, f"Transcription returned an invalid response for segment {index}; retry the recording.")
+            text = result.get("transcript")
+            if not isinstance(text, str):
+                raise HTTPException(502, f"Transcription returned an invalid response for segment {index}; retry the recording.")
+            text = text.strip()
             if not text:
                 raise HTTPException(502, f"Audio segment {index} was unclear; retry the recording.")
             transcripts.append(text)
-            reported_language = result.get("language_code", "")
+            reported_language = result.get("language_code") or ""
             if index == 1:
                 is_hindi = (
                     reported_language.startswith("hi")
@@ -72,7 +77,7 @@ def _verify_sources(extraction: Extraction, transcript: str) -> Extraction:
 
 
 async def extract(transcript: str) -> Extraction:
-    if not settings.llm_api_key or not settings.llm_model:
+    if not settings.sarvam_api_key:
         return sample_extraction()
     schema = Extraction.model_json_schema()
     prompt = (
@@ -84,10 +89,10 @@ async def extract(transcript: str) -> Extraction:
     async with httpx.AsyncClient(timeout=45) as client:
         try:
             response = await client.post(
-                f"{settings.llm_base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+                f"{SARVAM_URL}/v1/chat/completions",
+                headers={"api-subscription-key": settings.sarvam_api_key},
                 json={
-                    "model": settings.llm_model,
+                    "model": settings.sarvam_chat_model,
                     "response_format": {"type": "json_object"},
                     "messages": [
                         {"role": "system", "content": "You extract conversation actions without guessing."},
@@ -96,10 +101,19 @@ async def extract(transcript: str) -> Extraction:
                 },
             )
             response.raise_for_status()
-            body = response.json()["choices"][0]["message"]["content"]
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid chat response")
+            choices = payload.get("choices")
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                raise ValueError("Invalid chat choices")
+            message = choices[0].get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+                raise ValueError("Invalid chat message")
+            body = message["content"]
             result = _verify_sources(Extraction.model_validate_json(body), transcript)
             return clarify_ambiguous_weekday(result, transcript)
-        except (httpx.HTTPError, KeyError, ValueError) as exc:
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise HTTPException(502, "Conversation analysis failed; your recording is safe to retry.") from exc
 
 
@@ -107,6 +121,11 @@ async def speech(text: str, language: str) -> dict:
     if not settings.sarvam_api_key:
         return {"provider": "browser", "audio_base64": None, "content_type": None}
     language_code = "hi-IN" if language == "hi" else "en-IN"
+    speaker = (
+        settings.sarvam_tts_hi_speaker
+        if language == "hi"
+        else settings.sarvam_tts_en_speaker
+    )
     async with httpx.AsyncClient(timeout=45) as client:
         try:
             response = await client.post(
@@ -115,14 +134,23 @@ async def speech(text: str, language: str) -> dict:
                 json={
                     "text": text,
                     "language_code": language_code,
-                    "speaker": "shubh",
-                    "model": "bulbul:v3",
+                    "speaker": speaker,
+                    "model": settings.sarvam_tts_model,
                 },
             )
             response.raise_for_status()
-            audio = response.json()["audios"][0]
-            return {"provider": "sarvam", "audio_base64": audio, "content_type": "audio/wav"}
-        except (httpx.HTTPError, KeyError, IndexError) as exc:
+            payload = response.json()
+            audios = payload.get("audios") if isinstance(payload, dict) else None
+            if not isinstance(audios, list) or not audios or not all(
+                isinstance(audio, str) for audio in audios
+            ):
+                raise ValueError("Invalid speech response")
+            return {
+                "provider": "sarvam",
+                "audio_base64": "".join(audios),
+                "content_type": "audio/wav",
+            }
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise HTTPException(502, "Speech playback failed; please retry.") from exc
 
 

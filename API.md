@@ -18,7 +18,7 @@ Multipart field `file`: WebM or WAV audio. Up to 120 seconds / 32 MiB. With `SAR
 
 ## `POST /api/extract`
 
-JSON body: `{"transcript":"..."}`. Returns `context`, `emergency`, `items`, `questions`, and `sample_mode`. An action item contains `id`, `category`, `status` (`clear`, `unclear`, `missing`, `conflicting`), `source_phrase`, `display_text`, `spoken_text`, `date`, `time`, `amount`, and `risk`; unknown values are `null`. The configured LLM must return valid schema JSON, and every source phrase must appear in the transcript. With no `LLM_API_KEY` and `LLM_MODEL`, a clearly labeled sample response is returned.
+JSON body: `{"transcript":"..."}`. Returns `context`, `emergency`, `items`, `questions`, and `sample_mode`. An action item contains `id`, `category`, `status` (`clear`, `unclear`, `missing`, `conflicting`), `source_phrase`, `display_text`, `spoken_text`, `date`, `time`, `amount`, and `risk`; unknown values are `null`. Sarvam Chat Completions must return valid schema JSON, and every source phrase must appear in the transcript. Without `SARVAM_API_KEY`, a clearly labeled sample response is returned.
 
 ## `POST /api/answer`
 
@@ -34,4 +34,4 @@ JSON body: `{"text":"...","language":"hi"}`. With `SARVAM_API_KEY`, returns `pro
 
 ## Configuration and privacy
 
-`SARVAM_API_KEY` enables Sarvam transcription and synthesis. `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` enable OpenAI-compatible chat-completions extraction; set all three. No transcript, audio, or key is written to logs or a database. Audio is sent to configured providers only. Provider/network/validation errors are returned as retryable failures, not replaced with sample output.
+`SARVAM_API_KEY` enables Saaras v4 transcription, Sarvam Chat Completions extraction/answers, and Bulbul v4 Flash synthesis. The chat model and TTS voice IDs are configured by `SARVAM_CHAT_MODEL`, `SARVAM_TTS_MODEL`, `SARVAM_TTS_HI_SPEAKER`, and `SARVAM_TTS_EN_SPEAKER`. No transcript, audio, or key is written to logs or a database. Audio and transcripts are sent to Sarvam only for the corresponding configured API call. Provider/network/validation errors are returned as retryable failures, not replaced with sample output.

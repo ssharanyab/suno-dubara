@@ -1,16 +1,48 @@
+import asyncio
 import io
 from pathlib import Path
 import subprocess
 import tempfile
 import wave
 import pytest
+import httpx
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.audio import chunk_ranges, prepare_audio_chunks
+from app.services.providers import extract, speech, transcribe
+from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
 
 client = TestClient(app)
+
+
+class MockAsyncClient:
+    def __init__(self, response):
+        self.response = response
+        self.url = None
+        self.kwargs = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return None
+
+    async def post(self, url, **kwargs):
+        self.url = url
+        self.kwargs = kwargs
+        self.response.request = httpx.Request("POST", url)
+        return self.response
+
+
+def mock_provider_client(monkeypatch, response):
+    mock_client = MockAsyncClient(response)
+    monkeypatch.setattr(
+        "app.services.providers.httpx.AsyncClient",
+        lambda **_: mock_client,
+    )
+    return mock_client
 
 
 def test_health():
@@ -20,12 +52,89 @@ def test_health():
 
 
 def test_extract_is_labelled_demo_without_keys(monkeypatch):
-    monkeypatch.setattr("app.routes.api.settings.llm_api_key", None)
-    monkeypatch.setattr("app.routes.api.settings.llm_model", "")
+    monkeypatch.setattr("app.routes.api.settings.sarvam_api_key", None)
     response = client.post("/api/extract", json={"transcript": "some words"})
     assert response.status_code == 200
     assert response.json()["sample_mode"] is True
     assert "Sample mode" in response.json()["context"]
+
+
+def test_sarvam_transcription_request_uses_documented_endpoint_and_headers(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.sarvam_api_key", "test-key")
+    mock = mock_provider_client(
+        monkeypatch,
+        httpx.Response(
+            200,
+            json={"transcript": "नमस्ते", "language_code": "hi-IN"},
+        ),
+    )
+
+    result = asyncio.run(transcribe([(b"wav", "chunk.wav")]))
+
+    assert result == ("नमस्ते", "hi", False)
+    assert mock.url == "https://api.sarvam.ai/speech-to-text"
+    assert mock.kwargs["headers"]["api-subscription-key"] == "test-key"
+    assert mock.kwargs["data"] == {
+        "model": "saaras:v4",
+        "mode": "codemix",
+        "language_code": "unknown",
+    }
+
+
+def test_sarvam_chat_request_uses_the_same_key_and_validates_output(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.sarvam_api_key", "test-key")
+    extraction = sample_extraction().model_copy(update={"sample_mode": False})
+    mock = mock_provider_client(
+        monkeypatch,
+        httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": extraction.model_dump_json()}}
+                ]
+            },
+        ),
+    )
+
+    result = asyncio.run(extract(SAMPLE_TRANSCRIPT))
+
+    assert result.sample_mode is False
+    assert mock.url == "https://api.sarvam.ai/v1/chat/completions"
+    assert mock.kwargs["headers"]["api-subscription-key"] == "test-key"
+    assert mock.kwargs["json"]["model"] == "sarvam-105b-conversations"
+    assert mock.kwargs["json"]["response_format"] == {"type": "json_object"}
+
+
+def test_sarvam_speech_uses_hindi_voice_and_keeps_all_audio(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.sarvam_api_key", "test-key")
+    mock = mock_provider_client(
+        monkeypatch,
+        httpx.Response(200, json={"audios": ["first", "second"]}),
+    )
+
+    result = asyncio.run(speech("नमस्ते", "hi"))
+
+    assert result["audio_base64"] == "firstsecond"
+    assert result["provider"] == "sarvam"
+    assert mock.url == "https://api.sarvam.ai/text-to-speech"
+    assert mock.kwargs["headers"]["api-subscription-key"] == "test-key"
+    assert mock.kwargs["json"]["language_code"] == "hi-IN"
+    assert mock.kwargs["json"]["model"] == "bulbul:v4-flash"
+    assert mock.kwargs["json"]["speaker"] == "ritu_hi_conversation"
+
+
+def test_configured_provider_failure_is_not_replaced_with_sample(monkeypatch):
+    monkeypatch.setattr("app.routes.api.settings.sarvam_api_key", "test-key")
+
+    async def fail_extraction(_transcript):
+        raise HTTPException(502, "Provider request failed.")
+
+    monkeypatch.setattr("app.routes.api.extract", fail_extraction)
+    response = client.post("/api/extract", json={"transcript": "real words"})
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Provider request failed."
+    assert "sample_mode" not in response.json()
 
 
 def test_seventy_seconds_are_split_without_dropping_time():
@@ -66,8 +175,7 @@ def test_silence_only_audio_is_rejected():
 
 
 def test_correction_is_targeted_and_can_be_undone(monkeypatch):
-    monkeypatch.setattr("app.routes.api.settings.llm_api_key", None)
-    monkeypatch.setattr("app.routes.api.settings.llm_model", "")
+    monkeypatch.setattr("app.routes.api.settings.sarvam_api_key", None)
     extraction = client.post("/api/extract", json={"transcript": "sample"}).json()
     response = client.post(
         "/api/correct",
@@ -86,8 +194,7 @@ def test_correction_is_targeted_and_can_be_undone(monkeypatch):
 
 
 def test_correction_rejects_unknown_item(monkeypatch):
-    monkeypatch.setattr("app.routes.api.settings.llm_api_key", None)
-    monkeypatch.setattr("app.routes.api.settings.llm_model", "")
+    monkeypatch.setattr("app.routes.api.settings.sarvam_api_key", None)
     extraction = client.post("/api/extract", json={"transcript": "sample"}).json()
     response = client.post(
         "/api/correct",
