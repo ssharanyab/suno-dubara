@@ -1,5 +1,3 @@
-<current_datetime>2026-11-29T13:31:16.478+05:30</current_datetime>
-
 Save this whole message as SPEC.md, then build the project in this empty folder.
 
 CONTEXT
