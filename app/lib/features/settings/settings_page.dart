@@ -61,7 +61,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     style: TextStyle(fontWeight: FontWeight.w700)),
                 subtitle: Text(
                   'Conversations are saved in this browser on this device. '
-                  'Audio is sent to configured providers for transcription; use Delete All to clear saved records.',
+                  'Audio and transcript text are sent to Google Gemini. On the free tier, Google may use submitted content to improve its products and services. '
+                  'Do not record sensitive, confidential, or personal information. Delete All clears local records only.',
                 ),
               ),
             ),

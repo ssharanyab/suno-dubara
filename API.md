@@ -8,21 +8,21 @@ Returns `200 {"status":"ok"}` when the API process is ready. This does not verif
 
 ## `POST /api/transcribe`
 
-Multipart field `file`: WebM or WAV audio. Up to 120 seconds / 32 MiB. With `SARVAM_API_KEY`, audio is normalized and split into chunks shorter than 30 seconds; each chunk must transcribe successfully. Uses Sarvam `saaras:v4` in `codemix` mode.
+Multipart field `file`: WebM or WAV audio. Up to 120 seconds / 32 MiB. With `GEMINI_API_KEY`, audio is normalized to mono 16 kHz WAV and split into chunks shorter than 30 seconds; each chunk is sent to Gemini `GEMINI_MODEL` (default `gemini-3.1-flash-lite`). The WAV format is supported by Gemini. A silent recording returns an empty transcript without a model request.
 
 ```json
 {"transcript":"...","language":"hi","sample_mode":false}
 ```
 
-`language` is `hi` for Hindi/Hinglish or `en` for English. Without a key, the response is explicitly marked `sample_mode: true` and returns the included demonstration transcript; this is not transcription of the uploaded audio. Errors use a useful 4xx/5xx detail and never fall back to a sample when configured providers fail.
+`language` is `hi` for Hindi/Hinglish or `en` for English. The transcript preserves spoken words and does not translate Hindi/Hinglish. Without a key, the response is explicitly marked `sample_mode: true` and returns the included demonstration transcript; this is not transcription of the uploaded audio. Errors use a useful 4xx/5xx detail and never fall back to a sample when configured providers fail.
 
 ## `POST /api/extract`
 
-JSON body: `{"transcript":"..."}`. Returns `context`, `emergency`, `items`, `questions`, and `sample_mode`. An action item contains `id`, `category`, `status` (`clear`, `unclear`, `missing`, `conflicting`), `source_phrase`, `display_text`, `spoken_text`, `date`, `time`, `amount`, and `risk`; unknown values are `null`. Sarvam Chat Completions must return valid schema JSON, and every source phrase must appear in the transcript. Without `SARVAM_API_KEY`, a clearly labeled sample response is returned.
+JSON body: `{"transcript":"..."}`. Returns `context`, `emergency`, `items`, `questions`, and `sample_mode`. An action item contains `id`, `category`, `status` (`clear`, `unclear`, `missing`, `conflicting`), `source_phrase`, `display_text`, `spoken_text`, `date`, `time`, `amount`, and `risk`; unknown values are `null`. Gemini must return valid schema JSON, and every source phrase must appear in the transcript. Dates and ambiguous weekday choices are resolved in Python using Asia/Kolkata. Without `GEMINI_API_KEY`, a clearly labeled sample response is returned.
 
 ## `POST /api/answer`
 
-JSON body: `{"transcript":"...","item_id":"...","answer":"..."}`. Re-evaluates the source transcript with the supplied clarification. In sample mode it returns a labeled demonstration only.
+JSON body: `{"transcript":"...","item_id":"...","answer":"..."}`. Re-evaluates the source transcript with the supplied clarification using Gemini. In sample mode it returns a labeled demonstration only.
 
 ## `POST /api/correct`
 
@@ -30,8 +30,8 @@ JSON body: `{"extraction":{...},"item_id":"...","field":"date","value":"2026-11-
 
 ## `POST /api/tts`
 
-JSON body: `{"text":"...","language":"hi"}`. With `SARVAM_API_KEY`, returns `provider: "sarvam"`, base64 WAV audio, and content type. Otherwise returns `provider: "browser"` and `audio_base64: null`; the client should use browser speech synthesis.
+JSON body: `{"text":"...","language":"hi"}`. The client uses browser TTS first. If it has no suitable voice and `GEMINI_API_KEY` is configured, this endpoint returns `provider: "gemini"`, base64 WAV audio, and content type. Otherwise it returns `provider: "browser"` and `audio_base64: null`. A speech-generation error is returned as a retryable failure; the client continues to display the text.
 
 ## Configuration and privacy
 
-`SARVAM_API_KEY` enables Saaras v4 transcription, Sarvam Chat Completions extraction/answers, and Bulbul v4 Flash synthesis. The chat model and TTS voice IDs are configured by `SARVAM_CHAT_MODEL`, `SARVAM_TTS_MODEL`, `SARVAM_TTS_HI_SPEAKER`, and `SARVAM_TTS_EN_SPEAKER`. No transcript, audio, or key is written to logs or a database. Audio and transcripts are sent to Sarvam only for the corresponding configured API call. Provider/network/validation errors are returned as retryable failures, not replaced with sample output.
+`GEMINI_API_KEY` enables Gemini requests; `GEMINI_MODEL` defaults to `gemini-3.1-flash-lite`. Gemini 3.8 Flash-Lite TTS is used only when the browser has no suitable voice. Corrections remain targeted local field updates and return an undo snapshot. No transcript, audio, or key is written to logs or a database. Audio goes to Google for transcription, transcript text for extraction/answers, and speech text for server TTS only when needed. Google's free tier may use prompts, audio, and generated responses to improve its products and services; human reviewers may process some data. Do not send sensitive, confidential, or personal information. Provider/network/validation errors are returned as retryable failures, not replaced with sample output.

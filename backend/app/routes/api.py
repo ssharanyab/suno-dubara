@@ -33,7 +33,7 @@ async def transcribe_audio(file: UploadFile = File(...)):
 
 @router.post("/extract")
 async def extract_actions(request: ExtractRequest):
-    if not settings.sarvam_api_key:
+    if not settings.gemini_api_key:
         result = sample_extraction()
         result.context = "Sample mode — this is an example, not analysis of your recording."
         return result
@@ -42,11 +42,15 @@ async def extract_actions(request: ExtractRequest):
 
 @router.post("/answer")
 async def answer_question(request: AnswerRequest):
-    if not settings.sarvam_api_key:
+    if not settings.gemini_api_key:
         result = sample_extraction()
         result.context = "Sample mode — answers are not analyzed without a configured model."
         return result
-    return await extract(f"{request.transcript}\nClarification for {request.item_id}: {request.answer}")
+    combined_transcript = (
+        f"Original conversation:\n{request.transcript}\n"
+        f"Clarification answer for item {request.item_id} (verbatim):\n{request.answer}"
+    )
+    return await extract(combined_transcript)
 
 
 @router.post("/correct", response_model=CorrectionResponse)

@@ -1,6 +1,10 @@
+import array
+import math
 import re
 import subprocess
+import sys
 import tempfile
+import wave
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -44,6 +48,8 @@ def prepare_audio_chunks(data: bytes, filename: str) -> list[tuple[bytes, str]]:
             duration = float(probe.strip())
         except ValueError as exc:
             raise HTTPException(422, "Could not determine audio duration.") from exc
+        if not _has_audio_activity(normalized):
+            return []
         try:
             ranges = chunk_ranges(duration, _silence_points(normalized))
         except ValueError as exc:
@@ -57,6 +63,29 @@ def prepare_audio_chunks(data: bytes, filename: str) -> list[tuple[bytes, str]]:
             ])
             chunks.append((output.read_bytes(), f"part-{index}.wav"))
         return chunks
+
+
+def _has_audio_activity(path: Path) -> bool:
+    with wave.open(str(path), "rb") as audio:
+        sample_rate = audio.getframerate()
+        if audio.getsampwidth() != 2 or audio.getnchannels() != 1:
+            return True
+        samples = array.array("h")
+        samples.frombytes(audio.readframes(audio.getnframes()))
+    if sys.byteorder != "little":
+        samples.byteswap()
+
+    frame_size = max(1, sample_rate // 50)
+    threshold = 32768 * 10 ** (-42 / 20)
+    active_samples = 0
+    for offset in range(0, len(samples), frame_size):
+        frame = samples[offset : offset + frame_size]
+        if not frame:
+            continue
+        rms = math.sqrt(sum(sample * sample for sample in frame) / len(frame))
+        if rms >= threshold:
+            active_samples += len(frame)
+    return active_samples >= sample_rate // 10
 
 
 def _silence_points(path: Path) -> list[float]:

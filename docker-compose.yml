@@ -3,11 +3,8 @@ services:
     build:
       context: ./backend
     environment:
-      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
-      SARVAM_CHAT_MODEL: ${SARVAM_CHAT_MODEL:-sarvam-105b-conversations}
-      SARVAM_TTS_MODEL: ${SARVAM_TTS_MODEL:-bulbul:v4-flash}
-      SARVAM_TTS_HI_SPEAKER: ${SARVAM_TTS_HI_SPEAKER:-ritu_hi_conversation}
-      SARVAM_TTS_EN_SPEAKER: ${SARVAM_TTS_EN_SPEAKER:-simran_en_conversation}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
     ports:
       - "8000:8000"
     healthcheck:

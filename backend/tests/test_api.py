@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 from pathlib import Path
 import subprocess
@@ -52,45 +53,54 @@ def test_health():
 
 
 def test_extract_is_labelled_demo_without_keys(monkeypatch):
-    monkeypatch.setattr("app.routes.api.settings.sarvam_api_key", None)
+    monkeypatch.setattr("app.routes.api.settings.gemini_api_key", None)
     response = client.post("/api/extract", json={"transcript": "some words"})
     assert response.status_code == 200
     assert response.json()["sample_mode"] is True
     assert "Sample mode" in response.json()["context"]
 
 
-def test_sarvam_transcription_request_uses_documented_endpoint_and_headers(monkeypatch):
-    monkeypatch.setattr("app.services.providers.settings.sarvam_api_key", "test-key")
+def test_gemini_transcription_uses_wav_inline_data_and_preserves_hinglish(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
     mock = mock_provider_client(
         monkeypatch,
         httpx.Response(
             200,
-            json={"transcript": "नमस्ते", "language_code": "hi-IN"},
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": "Doctor bola subah tablet leni hai."}]}}
+                ]
+            },
         ),
     )
 
     result = asyncio.run(transcribe([(b"wav", "chunk.wav")]))
 
-    assert result == ("नमस्ते", "hi", False)
-    assert mock.url == "https://api.sarvam.ai/speech-to-text"
-    assert mock.kwargs["headers"]["api-subscription-key"] == "test-key"
-    assert mock.kwargs["data"] == {
-        "model": "saaras:v4",
-        "mode": "codemix",
-        "language_code": "unknown",
-    }
+    assert result == ("Doctor bola subah tablet leni hai.", "hi", False)
+    assert mock.url == (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-3.1-flash-lite:generateContent"
+    )
+    assert mock.kwargs["headers"]["x-goog-api-key"] == "test-key"
+    audio_part = mock.kwargs["json"]["contents"][0]["parts"][0]["inline_data"]
+    assert audio_part == {"mime_type": "audio/wav", "data": "d2F2"}
+    assert "do not translate" in mock.kwargs["json"]["systemInstruction"]["parts"][0]["text"]
 
 
-def test_sarvam_chat_request_uses_the_same_key_and_validates_output(monkeypatch):
-    monkeypatch.setattr("app.services.providers.settings.sarvam_api_key", "test-key")
+def test_gemini_extraction_request_validates_schema_and_sources(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
     extraction = sample_extraction().model_copy(update={"sample_mode": False})
     mock = mock_provider_client(
         monkeypatch,
         httpx.Response(
             200,
             json={
-                "choices": [
-                    {"message": {"content": extraction.model_dump_json()}}
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": extraction.model_dump_json()}]
+                        }
+                    }
                 ]
             },
         ),
@@ -99,32 +109,41 @@ def test_sarvam_chat_request_uses_the_same_key_and_validates_output(monkeypatch)
     result = asyncio.run(extract(SAMPLE_TRANSCRIPT))
 
     assert result.sample_mode is False
-    assert mock.url == "https://api.sarvam.ai/v1/chat/completions"
-    assert mock.kwargs["headers"]["api-subscription-key"] == "test-key"
-    assert mock.kwargs["json"]["model"] == "sarvam-105b-conversations"
-    assert mock.kwargs["json"]["response_format"] == {"type": "json_object"}
+    assert mock.url.endswith("/v1beta/models/gemini-3.1-flash-lite:generateContent")
+    assert mock.kwargs["headers"]["x-goog-api-key"] == "test-key"
+    assert mock.kwargs["json"]["generationConfig"]["responseMimeType"] == "application/json"
 
 
-def test_sarvam_speech_uses_hindi_voice_and_keeps_all_audio(monkeypatch):
-    monkeypatch.setattr("app.services.providers.settings.sarvam_api_key", "test-key")
+def test_gemini_speech_uses_free_tts_model_and_returns_audio(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
+    audio = base64.b64encode(b"RIFF-test-audio").decode("ascii")
     mock = mock_provider_client(
         monkeypatch,
-        httpx.Response(200, json={"audios": ["first", "second"]}),
+        httpx.Response(
+            200,
+            json={
+                "steps": [
+                    {
+                        "type": "model_output",
+                        "content": [{"type": "audio", "data": audio}],
+                    }
+                ]
+            },
+        ),
     )
 
     result = asyncio.run(speech("नमस्ते", "hi"))
 
-    assert result["audio_base64"] == "firstsecond"
-    assert result["provider"] == "sarvam"
-    assert mock.url == "https://api.sarvam.ai/text-to-speech"
-    assert mock.kwargs["headers"]["api-subscription-key"] == "test-key"
-    assert mock.kwargs["json"]["language_code"] == "hi-IN"
-    assert mock.kwargs["json"]["model"] == "bulbul:v4-flash"
-    assert mock.kwargs["json"]["speaker"] == "ritu_hi_conversation"
+    assert result["audio_base64"] == audio
+    assert result["provider"] == "gemini"
+    assert mock.url == "https://generativelanguage.googleapis.com/v1beta/interactions"
+    assert mock.kwargs["headers"]["x-goog-api-key"] == "test-key"
+    assert mock.kwargs["json"]["model"] == "gemini-3.8-flash-lite-tts"
+    assert mock.kwargs["json"]["response_format"] == {"type": "audio"}
 
 
 def test_configured_provider_failure_is_not_replaced_with_sample(monkeypatch):
-    monkeypatch.setattr("app.routes.api.settings.sarvam_api_key", "test-key")
+    monkeypatch.setattr("app.routes.api.settings.gemini_api_key", "test-key")
 
     async def fail_extraction(_transcript):
         raise HTTPException(502, "Provider request failed.")
@@ -135,6 +154,69 @@ def test_configured_provider_failure_is_not_replaced_with_sample(monkeypatch):
     assert response.status_code == 502
     assert response.json()["detail"] == "Provider request failed."
     assert "sample_mode" not in response.json()
+
+
+def test_gemini_http_failure_returns_502_without_sample_fallback(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
+    mock_provider_client(
+        monkeypatch,
+        httpx.Response(503, json={"error": {"message": "unavailable"}}),
+    )
+
+    response = client.post("/api/extract", json={"transcript": "real words"})
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        "Conversation analysis failed; your recording is safe to retry."
+    )
+    assert "sample_mode" not in response.json()
+
+
+def test_answer_uses_gemini_with_original_transcript_and_reply(monkeypatch):
+    monkeypatch.setattr("app.routes.api.settings.gemini_api_key", "test-key")
+    extraction = sample_extraction().model_copy(update={"sample_mode": False})
+    mock = mock_provider_client(
+        monkeypatch,
+        httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": extraction.model_dump_json()}]
+                        }
+                    }
+                ]
+            },
+        ),
+    )
+
+    response = client.post(
+        "/api/answer",
+        json={
+            "transcript": SAMPLE_TRANSCRIPT,
+            "item_id": "medicine-morning",
+            "answer": "I don't know",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["sample_mode"] is False
+    prompt = mock.kwargs["json"]["contents"][0]["parts"][0]["text"]
+    assert (
+        "Clarification answer for item medicine-morning (verbatim):\nI don't know"
+        in prompt
+    )
+
+
+def test_gemini_speech_failure_returns_error_instead_of_browser_sample(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
+    mock_provider_client(monkeypatch, httpx.Response(503, json={"error": "unavailable"}))
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(speech("Hello", "en"))
+
+    assert error.value.status_code == 502
 
 
 def test_seventy_seconds_are_split_without_dropping_time():
@@ -174,8 +256,26 @@ def test_silence_only_audio_is_rejected():
     assert response.status_code == 422
 
 
+def test_wav_silence_returns_empty_without_calling_gemini(monkeypatch):
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "silence.wav"
+        subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-y", "-f", "lavfi", "-i",
+                "anullsrc=r=16000:cl=mono:d=1", "-c:a", "pcm_s16le", str(source),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        chunks = prepare_audio_chunks(source.read_bytes(), "silence.wav")
+
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
+    assert chunks == []
+    assert asyncio.run(transcribe(chunks)) == ("", "en", False)
+
+
 def test_correction_is_targeted_and_can_be_undone(monkeypatch):
-    monkeypatch.setattr("app.routes.api.settings.sarvam_api_key", None)
+    monkeypatch.setattr("app.routes.api.settings.gemini_api_key", None)
     extraction = client.post("/api/extract", json={"transcript": "sample"}).json()
     response = client.post(
         "/api/correct",
@@ -194,7 +294,7 @@ def test_correction_is_targeted_and_can_be_undone(monkeypatch):
 
 
 def test_correction_rejects_unknown_item(monkeypatch):
-    monkeypatch.setattr("app.routes.api.settings.sarvam_api_key", None)
+    monkeypatch.setattr("app.routes.api.settings.gemini_api_key", None)
     extraction = client.post("/api/extract", json={"transcript": "sample"}).json()
     response = client.post(
         "/api/correct",
