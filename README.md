@@ -16,7 +16,7 @@ docker compose up --build
 
 Open [http://localhost:8080](http://localhost:8080). The API health check is [http://localhost:8000/health](http://localhost:8000/health). Without keys, transcription and extraction are clearly labelled examples; they are not results from your recording. Provider failures are shown as errors rather than replaced with examples.
 
-The web image uses Flutter `3.27.1`, Nginx, and a version-matched Drift SQLite WASM file. Compose routes `/api/` to FastAPI and allows audio uploads up to 32 MiB. The web server adds the headers Drift uses for browser storage. No database or audio is stored by the backend; saved summaries stay in browser storage.
+The web image uses Flutter `3.29.2`, Nginx, and the SQLite WASM file matched to the locked `sqlite3` package. Compose routes `/api/` to FastAPI and allows audio uploads up to 32 MiB. Conversations and settings stay in this browser's IndexedDB; no database or audio is stored by the backend. The app is currently web-only.
 
 ## Provider setup
 
@@ -28,12 +28,11 @@ This project uses Gemini's unpaid API tier with no billing enabled. Google state
 
 ## Local development and tests
 
-Flutter Web (requires Flutter `3.27.1`):
+Flutter Web (requires Flutter `3.29.2`):
 
 ```powershell
 Set-Location app
 flutter pub get
-dart compile js -O4 web/drift_worker.dart -o web/drift_worker.dart.js
 flutter run -d web-server --web-port 8080 --dart-define=API_BASE_URL=http://localhost:8000/api/
 ```
 
@@ -59,7 +58,7 @@ Set-Location ..\backend
 ..\.venv\Scripts\python.exe -m pytest -q tests
 ```
 
-The backend tests include a real 70-second WAV that is decoded and split into sub-30-second parts. The Docker image installs `ffmpeg` for upload processing. Docker Compose/build could not be run in the current development environment because Docker is not installed.
+The backend tests include a real 70-second WAV that is decoded and split into sub-30-second parts. The Docker image installs `ffmpeg` for upload processing.
 
 ## Manual microphone acceptance checks
 
@@ -79,6 +78,6 @@ Microphone and acoustic/noisy-room behavior have not been exercised by automated
 
 ## Current scope
 
-Implemented: voice capture UI, silence/timeout handling, WebM/WAV backend upload, FFmpeg chunking, Gemini transcription/extraction/answers, extraction contract, source-phrase validation, ambiguous weekday choices, one-at-a-time questions, targeted corrections with Undo, browser/Gemini speech fallback, Drift browser persistence, Home, Settings privacy/Delete All, and consent-based copy.
+Implemented: voice capture with silence and timeout handling, WAV upload and FFmpeg chunking, Gemini transcription/extraction/answers, source-phrase validation, ambiguous weekday choices, one-at-a-time questions, targeted corrections with Undo, browser-first speech with Gemini fallback, IndexedDB persistence, drafts, Home, Settings, privacy/Delete All, and consent-based summary sharing. Clear dated actions can have in-app reminders; unresolved actions can use “Remind me to ask.” Medicine reminders require source checking and a confirmed time. Reminder times are editable, and reminders support Done and Snooze while the app is open.
 
-Not implemented: scheduled reminders (including snooze, Done, and “remind me to ask”), editable reminder times, save-source/time verification reports, and persistent voice-reply preference. Closed-browser notifications are unsupported. These are identified in the UI rather than presented as working features.
+Closed-browser notifications and Android support are not included. Microphone and acoustic/noisy-room behavior require manual testing in Chrome; they are not exercised by automated tests.

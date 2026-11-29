@@ -1,22 +1,22 @@
 name: suno_dobara
-description: "A private, voice-first conversation memory helper."
+description: "SunoDobara - Hear It. Understand It. Get It Right."
 publish_to: none
 version: 1.0.0+1
 
 environment:
-  sdk: ^3.6.0
+  sdk: ^3.7.0
 
 dependencies:
   flutter:
     sdk: flutter
   drift: 2.25.1
-  drift_flutter: 0.2.4
-  audioplayers: 6.1.0
   flutter_riverpod: 2.6.1
-  flutter_tts: 4.2.3
   http: 1.2.2
   http_parser: 4.1.2
+  intl: 0.20.2
   record: 5.2.1
+  sqlite3: 2.9.4
+  web: 1.1.1
 
 dev_dependencies:
   flutter_test:

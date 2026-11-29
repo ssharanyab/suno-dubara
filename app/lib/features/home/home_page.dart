@@ -1,336 +1,237 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/format.dart';
 import '../../core/providers.dart';
+import '../../core/theme.dart';
 import '../../data/app_database.dart';
+import '../../models/extraction.dart';
+import '../common/widgets.dart';
 import '../summary/summary_page.dart';
+import '../voice/voice_page.dart';
+import 'all_pages.dart';
 
-class HomePage extends ConsumerStatefulWidget {
-  const HomePage({
-    super.key,
-    required this.onRecord,
-    required this.onSample,
-  });
-
-  final VoidCallback onRecord;
-  final VoidCallback onSample;
-
-  @override
-  ConsumerState<HomePage> createState() => HomePageState();
+void openVoice(BuildContext context, {bool sample = false, int? resumeId}) {
+  Navigator.of(context).push(MaterialPageRoute<void>(
+    builder: (_) => VoicePage(sample: sample, resumeId: resumeId),
+    fullscreenDialog: true,
+  ));
 }
 
-class HomePageState extends ConsumerState<HomePage> {
-  late Future<List<SavedConversation>> _recent;
-  late Future<List<SavedActionItem>> _actions;
+void openConversation(BuildContext context, Conversation c) {
+  if (c.state == 'draft') return openVoice(context, resumeId: c.id);
+  Navigator.of(context)
+      .push(MaterialPageRoute<void>(builder: (_) => SummaryPage(conversationId: c.id)));
+}
+
+class HomePage extends ConsumerWidget {
+  const HomePage({super.key});
 
   @override
-  void initState() {
-    super.initState();
-    reload();
-  }
+  Widget build(BuildContext context, WidgetRef ref) {
+    final actions = ref.watch(upcomingActionsProvider);
+    final conversations = ref.watch(recentConversationsProvider);
+    final empty = (actions.valueOrNull?.isEmpty ?? false) &&
+        (conversations.valueOrNull?.isEmpty ?? false);
 
-  void reload() {
-    final database = ref.read(databaseProvider);
-    _recent = database.recentConversations();
-    _actions = database.upcomingActions();
-  }
-
-  void refresh() => setState(reload);
-
-  @override
-  Widget build(BuildContext context) {
-    final database = ref.watch(databaseProvider);
-    return FutureBuilder<List<Object>>(
-      future: Future.wait<Object>([_recent, _actions]),
-      builder: (context, snapshot) {
-        final recent = snapshot.hasData
-            ? snapshot.data![0] as List<SavedConversation>
-            : <SavedConversation>[];
-        final actions = snapshot.hasData
-            ? snapshot.data![1] as List<SavedActionItem>
-            : <SavedActionItem>[];
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(22, 24, 22, 110),
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFDCEDE8),
-                        shape: BoxShape.circle,
-                      ),
-                      child:
-                          const Icon(Icons.hearing, color: Color(0xFF006D68)),
-                    ),
-                    const SizedBox(width: 12),
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('SunoDobara',
-                              style: TextStyle(
-                                  fontSize: 20, fontWeight: FontWeight.w800)),
-                          Text('Hear It. Understand It. Get It Right.',
-                              style: TextStyle(fontSize: 13)),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Refresh saved conversations',
-                      onPressed: refresh,
-                      icon: const Icon(Icons.refresh),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 30),
-                Text('Your conversations, remembered.',
-                    style: Theme.of(context).textTheme.headlineSmall),
-                const SizedBox(height: 10),
-                const Text(
-                  'Tell us what you heard. We’ll help you keep track of what matters.',
-                  style: TextStyle(fontSize: 17, height: 1.45),
-                ),
-                const SizedBox(height: 24),
-                FilledButton.icon(
-                  onPressed: widget.onRecord,
-                  icon: const Icon(Icons.mic),
-                  label: const Text('Remember a conversation'),
-                ),
-                const SizedBox(height: 12),
-                if (!snapshot.hasData)
-                  const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Center(child: CircularProgressIndicator()),
-                  )
-                else if (recent.isEmpty)
-                  _EmptyState(onSample: widget.onSample)
-                else ...[
-                  const SizedBox(height: 24),
-                  _SectionTitle(
-                    title: 'Upcoming actions',
-                    trailing: TextButton(
-                      onPressed: () => _showAll(context, database),
-                      child: const Text('See all pages'),
-                    ),
-                  ),
-                  if (actions.isEmpty)
-                    const Card(
-                      child: Padding(
-                        padding: EdgeInsets.all(18),
-                        child: Text(
-                            'No confirmed upcoming actions yet. Unclear details stay unresolved.'),
-                      ),
-                    )
-                  else
-                    ...actions.map((action) => _ActionCard(item: action)),
-                  const SizedBox(height: 24),
-                  _SectionTitle(
-                    title: 'Recent conversations',
-                    trailing: TextButton(
-                      onPressed: () => _showAll(context, database),
-                      child: const Text('See all pages'),
-                    ),
-                  ),
-                  ...recent.map(
-                    (conversation) => Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: _ConversationCard(
-                        conversation: conversation,
-                        onTap: () =>
-                            _openSaved(context, database, conversation),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 120),
+      children: [
+        Row(children: [
+          const IconBadge(
+              icon: Icons.hearing, background: AppColors.tealSoft, color: AppColors.teal, size: 60),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('SunoDobara', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 24)),
+              const Text('Hear It. Understand It. Get It Right.',
+                  style: TextStyle(fontSize: 15, color: AppColors.muted)),
+            ]),
           ),
-        );
-      },
-    );
-  }
-
-  Future<void> _openSaved(
-    BuildContext context,
-    AppDatabase database,
-    SavedConversation conversation,
-  ) async {
-    final items = await database.actionsForConversation(conversation.id);
-    if (!context.mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => SummaryPage(
-          title: conversation.summary,
-          transcript: conversation.transcript,
-          language: conversation.language,
-          sampleMode: conversation.sampleMode,
-          items: items
-              .map((item) => {
-                    'id': item.id,
-                    'category': item.category,
-                    'status': item.status,
-                    'display_text': item.displayText,
-                    'spoken_text': item.spokenText,
-                    'source_phrase': item.sourcePhrase,
-                    'date': item.actionDate,
-                    'time': item.actionTime,
-                    'amount': item.amount,
-                    'risk': item.risk,
-                  })
-              .toList(),
+          IconButton(
+            tooltip: 'Refresh',
+            iconSize: 28,
+            onPressed: () {
+              ref.invalidate(upcomingActionsProvider);
+              ref.invalidate(recentConversationsProvider);
+            },
+            icon: const Icon(Icons.refresh),
+          ),
+        ]),
+        const SizedBox(height: 36),
+        Text('Your conversations, remembered.', style: Theme.of(context).textTheme.displaySmall),
+        const SizedBox(height: 12),
+        Text('Tell us what you heard. We’ll help you keep track of what matters.',
+            style: Theme.of(context).textTheme.bodyLarge),
+        const SizedBox(height: 28),
+        SizedBox(
+          height: 64,
+          child: FilledButton.icon(
+            onPressed: () => openVoice(context),
+            icon: const Icon(Icons.mic, size: 26),
+            label: const Text('Remember a conversation'),
+          ),
         ),
-      ),
+        if (empty) ...[
+          const SizedBox(height: 28),
+          const _EmptyState(),
+        ] else ...[
+          SectionHeader('Upcoming actions',
+              actionLabel: 'See all pages',
+              onAction: () => Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: (_) => const AllActionsPage()))),
+          ...switch (actions) {
+            AsyncData(:final value) when value.isEmpty => [
+                const _Hint('No open actions. New ones appear here after you save a conversation.')
+              ],
+            AsyncData(:final value) => [for (final a in value) UpcomingActionTile(item: a)],
+            AsyncError() => [const _Hint('Could not load actions. Tap refresh.')],
+            _ => [const Center(child: CircularProgressIndicator())],
+          },
+          SectionHeader('Recent conversations',
+              actionLabel: 'See all pages',
+              onAction: () => Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: (_) => const AllConversationsPage()))),
+          ...switch (conversations) {
+            AsyncData(:final value) => [for (final c in value) ConversationTile(conversation: c)],
+            AsyncError() => [const _Hint('Could not load conversations. Tap refresh.')],
+            _ => [const Center(child: CircularProgressIndicator())],
+          },
+        ],
+      ],
     );
   }
+}
 
-  Future<void> _showAll(BuildContext context, AppDatabase database) async {
-    final conversations = await database.allConversations();
-    if (!context.mounted) return;
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(18),
-          shrinkWrap: true,
-          children: [
-            Text('All pages', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 10),
-            if (conversations.isEmpty)
-              const Text('Your saved conversations will appear here.')
-            else
-              ...conversations.map(
-                (item) => ListTile(
-                  leading: const Icon(Icons.chat_bubble_outline),
-                  title: Text(item.summary),
-                  subtitle: Text(
-                      item.createdAt.toLocal().toString().split('.').first),
-                  trailing: item.sampleMode
-                      ? const Chip(label: Text('Sample'))
-                      : null,
-                  onTap: () {
-                    Navigator.pop(context);
-                    _openSaved(context, database, item);
-                  },
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
+class _Hint extends StatelessWidget {
+  const _Hint(this.text);
+  final String text;
+  @override
+  Widget build(BuildContext context) =>
+      AppCard(child: Text(text, style: Theme.of(context).textTheme.bodyMedium));
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.onSample});
-
-  final VoidCallback onSample;
+  const _EmptyState();
 
   @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(22),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Icon(Icons.lightbulb_outline,
-                size: 30, color: Color(0xFF006D68)),
-            const SizedBox(height: 12),
-            Text('Start with a conversation',
-                style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            const Text(
-              'When a doctor, family member, or caregiver shares something important, tap the microphone and tell it back in your own words.',
+  Widget build(BuildContext context) => AppCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('How it works', style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          for (final (i, step) in [
+            'Tap the microphone and retell the conversation in Hindi, Hinglish or English.',
+            'We ask about anything unclear — we never guess.',
+            'Check the summary, then Confirm & Save. It stays on this device.',
+          ].indexed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                CircleAvatar(
+                    radius: 15,
+                    backgroundColor: AppColors.tealSoft,
+                    child: Text('${i + 1}',
+                        style: const TextStyle(color: AppColors.teal, fontWeight: FontWeight.w800))),
+                const SizedBox(width: 12),
+                Expanded(child: Text(step, style: const TextStyle(fontSize: 17, height: 1.4))),
+              ]),
             ),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: onSample,
-              icon: const Icon(Icons.play_circle_outline),
-              label: const Text('Try a sample conversation'),
-            ),
-            const SizedBox(height: 10),
-            const Text(
-              'Sample details are only an example and are not medical advice.',
-              style: TextStyle(color: Color(0xFF40545D), fontSize: 13),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ActionCard extends StatelessWidget {
-  const _ActionCard({required this.item});
-
-  final SavedActionItem item;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-        leading: const CircleAvatar(
-          backgroundColor: Color(0xFFFFE9CF),
-          child: Icon(Icons.event, color: Color(0xFF7C4300)),
-        ),
-        title: Text(item.displayText,
-            style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(item.actionDate ?? 'Date not confirmed'),
-        trailing: const Chip(label: Text('Remembered')),
-      ),
-    );
-  }
-}
-
-class _ConversationCard extends StatelessWidget {
-  const _ConversationCard({required this.conversation, required this.onTap});
-
-  final SavedConversation conversation;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: ListTile(
-        onTap: onTap,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
-        leading: const CircleAvatar(
-          backgroundColor: Color(0xFFE9E9F7),
-          child: Icon(Icons.forum_outlined, color: Color(0xFF34346D)),
-        ),
-        title: Text(conversation.summary,
-            maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle:
-            Text(conversation.createdAt.toLocal().toString().split('.').first),
-        trailing: conversation.sampleMode
-            ? const Chip(label: Text('Sample'))
-            : const Icon(Icons.chevron_right),
-      ),
-    );
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle({required this.title, required this.trailing});
-
-  final String title;
-  final Widget trailing;
-
-  @override
-  Widget build(BuildContext context) => Row(
-        children: [
-          Expanded(
-              child:
-                  Text(title, style: Theme.of(context).textTheme.titleLarge)),
-          trailing,
-        ],
+          const SizedBox(height: 8),
+          const Text('For example:', style: TextStyle(fontSize: 16, color: AppColors.muted)),
+          const YouSaid(
+              'Doctor bola subah tablet khane ke baad leni hai, dusri raat ko. Blood test next Monday.'),
+          const SizedBox(height: 14),
+          OutlinedButton.icon(
+            onPressed: () => openVoice(context, sample: true),
+            icon: const Icon(Icons.play_circle_outline),
+            label: const Text('Try a sample conversation'),
+          ),
+        ]),
       );
+}
+
+class UpcomingActionTile extends StatelessWidget {
+  const UpcomingActionTile({super.key, required this.item});
+  final ActionWithConversation item;
+
+  @override
+  Widget build(BuildContext context) {
+    final a = item.action;
+    final overdue = isOverdue(a.actionDate);
+    final status = parseStatus(a.status);
+    final when = friendlyWhen(a.actionDate, a.actionTime);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AppCard(
+        onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => SummaryPage(conversationId: a.conversationId))),
+        child: Row(children: [
+          IconBadge(
+            icon: categoryIcon(a.category) == Icons.task_alt ? Icons.event : categoryIcon(a.category),
+            background: overdue ? AppColors.dangerSoft : AppColors.orangeSoft,
+            color: overdue ? AppColors.danger : AppColors.orange,
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(a.displayText, style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(when.isEmpty ? 'No date yet' : when,
+                  style: TextStyle(
+                      fontSize: 16,
+                      color: overdue ? AppColors.danger : AppColors.muted,
+                      fontWeight: overdue ? FontWeight.w700 : FontWeight.w400)),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          if (overdue)
+            const StatusPill('Overdue', color: AppColors.danger, background: AppColors.dangerSoft)
+          else if (status != ItemStatus.clear)
+            const StatusPill('To confirm', color: AppColors.amber, background: AppColors.amberSoft)
+          else if (a.checkedSource != null)
+            const StatusPill('Checked', color: AppColors.teal, background: AppColors.tealSoft)
+          else
+            const StatusPill('Remembered'),
+        ]),
+      ),
+    );
+  }
+}
+
+class ConversationTile extends StatelessWidget {
+  const ConversationTile({super.key, required this.conversation});
+  final Conversation conversation;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = conversation;
+    final draft = c.state == 'draft';
+    final title = c.summary.isNotEmpty ? c.summary : c.transcript;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AppCard(
+        onTap: () => openConversation(context, c),
+        child: Row(children: [
+          IconBadge(
+            icon: c.state == 'note' ? Icons.sticky_note_2_outlined : Icons.forum_outlined,
+            background: AppColors.purpleSoft,
+            color: AppColors.purple,
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18)),
+              const SizedBox(height: 4),
+              Text(stampDateTime(c.createdAt), style: const TextStyle(fontSize: 16, color: AppColors.muted)),
+              if (draft) ...[
+                const SizedBox(height: 6),
+                const StatusPill('Incomplete', color: AppColors.amber, background: AppColors.amberSoft),
+              ],
+            ]),
+          ),
+          const Icon(Icons.chevron_right, size: 30),
+        ]),
+      ),
+    );
+  }
 }

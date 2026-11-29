@@ -1,8 +1,32 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
+
+import '../models/extraction.dart';
+
+class TranscriptionResult {
+  const TranscriptionResult(this.transcript, this.language, this.sampleMode);
+  final String transcript;
+  final String language;
+  final bool sampleMode;
+}
+
+class SpeechAudio {
+  const SpeechAudio(this.base64, this.contentType);
+  final String base64;
+  final String contentType;
+}
+
+/// A retryable failure with a message that is safe to show to the user.
+class ApiException implements Exception {
+  const ApiException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
 
 class ApiClient {
   ApiClient({http.Client? client}) : _client = client ?? http.Client();
@@ -11,83 +35,105 @@ class ApiClient {
   static const _configuredBase = String.fromEnvironment('API_BASE_URL');
 
   Uri get _base => _configuredBase.isEmpty
-      ? Uri.base.resolve('api/')
-      : Uri.parse(_configuredBase);
+      ? Uri.base.resolve('/api/')
+      : Uri.parse(_configuredBase.endsWith('/')
+          ? _configuredBase
+          : '$_configuredBase/');
 
-  Future<Map<String, dynamic>> transcribe(Uint8List audio) async {
+  Future<TranscriptionResult> transcribe(Uint8List wav) async {
     final request = http.MultipartRequest('POST', _base.resolve('transcribe'))
-      ..files.add(
-        http.MultipartFile.fromBytes(
-          'file',
-          audio,
-          filename: 'conversation.wav',
-          contentType: MediaType('audio', 'wav'),
-        ),
-      );
-    return _decode(await _client.send(request).then(http.Response.fromStream));
+      ..files.add(http.MultipartFile.fromBytes(
+        'file',
+        wav,
+        filename: 'conversation.wav',
+        contentType: MediaType('audio', 'wav'),
+      ));
+    final body = await _send(() =>
+        _client.send(request).then(http.Response.fromStream), timeout: 150);
+    return TranscriptionResult(
+      (body['transcript'] as String? ?? '').trim(),
+      body['language'] as String? ?? 'en',
+      body['sample_mode'] as bool? ?? false,
+    );
   }
 
-  Future<Map<String, dynamic>> extract(String transcript) =>
-      _post('extract', {'transcript': transcript});
+  Future<Extraction> extract(String transcript) async =>
+      Extraction.fromJson(await _post('extract', {'transcript': transcript}));
 
-  Future<Map<String, dynamic>> answer(
-    String transcript,
-    String itemId,
-    String answer,
-  ) =>
-      _post('answer', {
+  Future<Extraction> answer({
+    required String transcript,
+    required String itemId,
+    required String answer,
+  }) async =>
+      Extraction.fromJson(await _post('answer', {
         'transcript': transcript,
         'item_id': itemId,
         'answer': answer,
-      });
+      }));
 
-  Future<Map<String, dynamic>> correct(
-    Map<String, dynamic> extraction,
-    String itemId,
-    String field,
-    String? value,
-  ) =>
-      _post('correct', {
-        'extraction': extraction,
-        'item_id': itemId,
-        'field': field,
-        'value': value,
-      });
-
-  Future<Map<String, dynamic>> speech(String text, String language) =>
-      _post('tts', {'text': text, 'language': language});
-
-  Future<Map<String, dynamic>> _post(
-    String path,
-    Map<String, dynamic> body,
-  ) async {
-    final response = await _client.post(
-      _base.resolve(path),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(body),
+  /// Returns (updated, undo).
+  Future<(Extraction, Extraction)> correct({
+    required Extraction extraction,
+    required String itemId,
+    required String field,
+    required String? value,
+  }) async {
+    final body = await _post('correct', {
+      'extraction': extraction.toJson(),
+      'item_id': itemId,
+      'field': field,
+      'value': value,
+    });
+    return (
+      Extraction.fromJson(body['extraction'] as Map<String, dynamic>),
+      Extraction.fromJson(body['undo'] as Map<String, dynamic>),
     );
-    return _decode(response);
   }
 
-  Map<String, dynamic> _decode(http.Response response) {
-    final Map<String, dynamic> body;
+  /// Server speech, used only when the browser has no suitable voice.
+  Future<SpeechAudio?> speech(String text, String language) async {
+    final body = await _post('tts', {'text': text, 'language': language});
+    final audio = body['audio_base64'] as String?;
+    if (audio == null) return null;
+    return SpeechAudio(audio, body['content_type'] as String? ?? 'audio/wav');
+  }
+
+  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) =>
+      _send(() => _client.post(
+            _base.resolve(path),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(body),
+          ));
+
+  Future<Map<String, dynamic>> _send(
+    Future<http.Response> Function() request, {
+    int timeout = 90,
+  }) async {
+    final http.Response response;
     try {
-      body = jsonDecode(response.body) as Map<String, dynamic>;
-    } on FormatException {
-      throw ApiException('The service returned an unreadable response. Retry.');
+      response = await request().timeout(Duration(seconds: timeout));
+    } on TimeoutException {
+      throw const ApiException(
+          'The service took too long. Your words are kept — tap Try again.');
+    } catch (_) {
+      throw const ApiException(
+          'Could not reach SunoDobara. Check your connection and tap Try again.');
+    }
+    Map<String, dynamic>? body;
+    try {
+      body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    } catch (_) {
+      body = null;
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw ApiException(body['detail'] as String? ?? 'Request failed. Retry.');
+      final detail = body?['detail'];
+      throw ApiException(detail is String
+          ? detail
+          : 'Something went wrong (${response.statusCode}). Tap Try again.');
+    }
+    if (body == null) {
+      throw const ApiException('The service sent an unreadable reply. Tap Try again.');
     }
     return body;
   }
-}
-
-class ApiException implements Exception {
-  const ApiException(this.message);
-
-  final String message;
-
-  @override
-  String toString() => message;
 }

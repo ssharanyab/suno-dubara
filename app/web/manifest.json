@@ -1,11 +1,11 @@
 {
-    "name": "SunoDobara",
-    "short_name": "SunoDobara",
+    "name": "suno_dobara",
+    "short_name": "suno_dobara",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#F7F7F1",
-    "theme_color": "#006D68",
-    "description": "Hear It. Understand It. Get It Right.",
+    "background_color": "#0175C2",
+    "theme_color": "#0175C2",
+    "description": "A new Flutter project.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
