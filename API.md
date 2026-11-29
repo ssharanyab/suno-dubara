@@ -22,7 +22,7 @@ JSON body: `{"transcript":"..."}`. Returns `context`, `emergency`, `items`, `que
 
 ## `POST /api/answer`
 
-JSON body: `{"transcript":"...","item_id":"...","answer":"..."}`. Re-evaluates the source transcript with the supplied clarification using Gemini. In sample mode it returns a labeled demonstration only.
+JSON body: `{"transcript":"...","item_id":"...","answer":"...","extraction":{...}}`. `extraction` is optional for older clients. When provided, the backend updates only the targeted item, preserves all other items, and returns a directly selected date choice without another model call. Other clarification answers are evaluated against that item by Gemini. If omitted, the endpoint re-extracts from the combined transcript and answer. In sample mode, targeted answers use the supplied extraction and are explicitly marked as samples.
 
 ## `POST /api/correct`
 

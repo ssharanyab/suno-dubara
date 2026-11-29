@@ -59,6 +59,7 @@ class FakeApi extends ApiClient {
   @override
   Future<Extraction> answer({
     required String transcript,
+    required Extraction extraction,
     required String itemId,
     required String answer,
   }) async {

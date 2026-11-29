@@ -7,8 +7,13 @@ import httpx
 from fastapi import HTTPException
 
 from app.config import settings
-from app.schemas import Extraction
-from app.services.dates import clarify_ambiguous_weekday
+from app.schemas import ActionItem, Extraction, ItemStatus
+from app.services.dates import (
+    choice_to_iso,
+    clarify_ambiguous_weekday,
+    normalize_items,
+    order_questions,
+)
 from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
 
 GEMINI_URL = "https://generativelanguage.googleapis.com"
@@ -177,7 +182,8 @@ async def extract(transcript: str) -> Extraction:
             result = Extraction.model_validate_json(_candidate_text(payload))
             result = result.model_copy(update={"sample_mode": False})
             _verify_sources(result, transcript)
-            return clarify_ambiguous_weekday(result, transcript)
+            result = normalize_items(result)
+            return order_questions(clarify_ambiguous_weekday(result, transcript))
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise HTTPException(502, "Conversation analysis failed; your recording is safe to retry.") from exc
 
@@ -262,3 +268,62 @@ def correction(extraction: Extraction, item_id: str, field: str, value: str | No
         raise HTTPException(422, "That correction is not valid for this item.") from exc
     new_items = [updated if item.id == item_id else item for item in extraction.items]
     return extraction.model_copy(update={"items": new_items}), previous
+
+
+def _replace_item(extraction: Extraction, item: ActionItem) -> Extraction:
+    items = [item if existing.id == item.id else existing for existing in extraction.items]
+    questions = extraction.questions
+    if item.status == ItemStatus.clear:
+        questions = [q for q in questions if q.item_id != item.id]
+    return normalize_items(extraction.model_copy(update={"items": items, "questions": questions}))
+
+
+async def answer_item(extraction: Extraction, transcript: str, item_id: str, answer: str) -> Extraction:
+    """Apply one clarification answer to exactly one item; every other item is left untouched."""
+    target = next((item for item in extraction.items if item.id == item_id), None)
+    if target is None:
+        raise HTTPException(404, "Action not found.")
+    question = next((q for q in extraction.questions if q.item_id == item_id), None)
+    if question:
+        chosen = next((c for c in question.choices if c.casefold() == answer.strip().casefold()), None)
+        iso = choice_to_iso(chosen) if chosen else None
+        if iso:
+            return _replace_item(extraction, target.model_copy(update={"date": iso, "status": ItemStatus.clear}))
+    if not settings.gemini_api_key:
+        updated = target.model_copy(
+            update={"display_text": f"{target.display_text} (You said: {answer.strip()})", "status": ItemStatus.clear}
+        )
+        return _replace_item(extraction, updated).model_copy(update={"sample_mode": True})
+    prompt = (
+        "Update exactly one action item using the user's clarification answer. Do not guess: if the "
+        "answer does not clearly resolve the question (for example it is off-topic, inaudible or "
+        "'I don't know'), keep status 'unclear' and leave unknown fields null. Keep the same id and "
+        "source_phrase. Dates are ISO YYYY-MM-DD in Asia/Kolkata, times are HH:MM 24-hour. Use English "
+        "display_text and spoken_text and keep names exactly as spoken. Return only the item as JSON "
+        f"matching this schema: {json.dumps(ActionItem.model_json_schema())}\n"
+        f"Original conversation:\n{transcript}\n"
+        f"Item:\n{target.model_dump_json()}\n"
+        f"Question asked:\n{question.prompt if question else 'Clarify this item.'}\n"
+        f"User answer (verbatim):\n{answer}"
+    )
+    url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
+    async with httpx.AsyncClient(timeout=60) as client:
+        try:
+            response = await client.post(
+                url,
+                headers=_headers(),
+                json={
+                    "systemInstruction": {"parts": [{"text": "You update one action item without guessing. Return JSON only."}]},
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid Gemini response")
+            updated = ActionItem.model_validate_json(_candidate_text(payload))
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            raise HTTPException(502, "Could not understand the answer right now; please try again.") from exc
+    updated = updated.model_copy(update={"id": target.id, "source_phrase": target.source_phrase})
+    return _replace_item(extraction, updated).model_copy(update={"sample_mode": False})

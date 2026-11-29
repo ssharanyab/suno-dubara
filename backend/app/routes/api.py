@@ -11,8 +11,9 @@ from app.schemas import (
     TranscriptionResponse,
 )
 from app.services.audio import prepare_audio_chunks
-from app.services.providers import correction, extract, speech, transcribe
-from app.services.sample import sample_extraction
+from app.services.providers import answer_item, correction, extract, speech, transcribe
+from app.services.dates import clarify_ambiguous_weekday, order_questions
+from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
 
 router = APIRouter(prefix="/api")
 
@@ -34,14 +35,16 @@ async def transcribe_audio(file: UploadFile = File(...)):
 @router.post("/extract")
 async def extract_actions(request: ExtractRequest):
     if not settings.gemini_api_key:
-        result = sample_extraction()
-        result.context = "Sample mode — this is an example, not analysis of your recording."
+        result = order_questions(clarify_ambiguous_weekday(sample_extraction(), SAMPLE_TRANSCRIPT))
+        result.context = f"Sample mode (example, not your recording) — {result.context}"
         return result
     return await extract(request.transcript)
 
 
 @router.post("/answer")
 async def answer_question(request: AnswerRequest):
+    if request.extraction is not None:
+        return await answer_item(request.extraction, request.transcript, request.item_id, request.answer)
     if not settings.gemini_api_key:
         result = sample_extraction()
         result.context = "Sample mode — answers are not analyzed without a configured model."

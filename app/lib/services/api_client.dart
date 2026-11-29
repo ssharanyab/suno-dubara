@@ -62,6 +62,7 @@ class ApiClient {
 
   Future<Extraction> answer({
     required String transcript,
+    required Extraction extraction,
     required String itemId,
     required String answer,
   }) async =>
@@ -69,6 +70,7 @@ class ApiClient {
         'transcript': transcript,
         'item_id': itemId,
         'answer': answer,
+        'extraction': extraction.toJson(),
       }));
 
   /// Returns (updated, undo).

@@ -324,7 +324,7 @@ class VoiceFlow extends ChangeNotifier {
     _notify();
     try {
       final updated = await api.answer(
-          transcript: transcript, itemId: itemId, answer: answer);
+          transcript: transcript, extraction: ext, itemId: itemId, answer: answer);
       if (_disposed) return;
       busy = false;
       pendingAnswer = null;
@@ -442,7 +442,7 @@ class VoiceFlow extends ChangeNotifier {
         _flash.add('We couldn’t make out the correction. Please try again or tap Edit.');
       } else {
         final updated = await api.answer(
-            transcript: transcript, itemId: item.id, answer: heard.transcript);
+            transcript: transcript, extraction: ext, itemId: item.id, answer: heard.transcript);
         undoStack.add(ext);
         extraction = updated;
         if (conversationId != null) await db.updateDraft(conversationId!, extraction: updated);

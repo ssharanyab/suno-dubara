@@ -46,6 +46,7 @@ class AnswerRequest(BaseModel):
     transcript: str = Field(min_length=1, max_length=20000)
     item_id: str
     answer: str = Field(min_length=1, max_length=2000)
+    extraction: Extraction | None = None
 
 
 class CorrectionRequest(BaseModel):
