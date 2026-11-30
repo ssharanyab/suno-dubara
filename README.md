@@ -16,7 +16,17 @@ docker compose up --build
 
 Open [http://localhost:8080](http://localhost:8080). The API health check is [http://localhost:8000/health](http://localhost:8000/health). Without keys, transcription and extraction are clearly labelled examples; they are not results from your recording. Provider failures are shown as errors rather than replaced with examples.
 
-The web image uses Flutter `3.29.2`, Nginx, and the SQLite WASM file matched to the locked `sqlite3` package. Compose routes `/api/` to FastAPI and allows audio uploads up to 32 MiB. Conversations and settings stay in this browser's IndexedDB; no database or audio is stored by the backend. The app is currently web-only.
+The web image uses Flutter `3.29.2`, Nginx, and the SQLite WASM file matched to the locked `sqlite3` package. Compose routes `/api/` to FastAPI. Audio uploads are limited to 16 MiB. Conversations and settings stay in this browser's IndexedDB; no database or audio is stored by the backend. The app is currently web-only.
+
+## Render single-container deployment
+
+Create a Render **Web Service** for this repository and use the root `Dockerfile`. The image builds the Flutter web app with Flutter `3.29.2`, points it at the same-origin `/api/` path, then serves the web assets and FastAPI API from one Python container. It listens on `0.0.0.0` and uses Render's `PORT`. `/health` remains available; production disables `/docs`, `/redoc`, and `/openapi.json`. The static server serves `.wasm` as `application/wasm` and JavaScript worker files as `text/javascript`.
+
+Set `GEMINI_API_KEY` as a secret in the Render service's environment settings if live Gemini calls are wanted. Never pass it as a build argument or Flutter `--dart-define`; it is read only by the backend at runtime. The root `.dockerignore` excludes `.env`, Git metadata, virtual environments, and build output.
+
+The public API uses a per-IP token bucket (60 requests/minute by default), a 1,000 accepted-request daily cap (UTC), a 16 MiB audio upload limit, a 128 KiB request-body limit for other API calls, and field-level text limits. Override `REQUESTS_PER_MINUTE`, `DAILY_REQUEST_CAP`, `MAX_AUDIO_BYTES`, or `MAX_TEXT_REQUEST_BYTES` in the Render environment if needed. The quotas are in-memory and intended for one Render instance/worker; they reset when the process restarts and are not shared across instances. Use a durable shared quota store for a strict billing/security budget across restarts or scaled instances.
+
+Before first use, the app requires acknowledgement that it is demo-only, for adults 18+, and must use made-up details only. It also discloses that audio and text are sent to Google and may be used to improve Google's products and services. The acknowledgement is stored with this browser's local settings.
 
 ## Provider setup
 

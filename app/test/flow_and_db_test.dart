@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:suno_dobara/core/providers.dart';
 import 'package:suno_dobara/data/app_database.dart';
+import 'package:suno_dobara/features/common/first_use_notice.dart';
 import 'package:suno_dobara/features/home/home_page.dart';
 import 'package:suno_dobara/features/voice/voice_flow.dart';
 import 'package:suno_dobara/main.dart';
@@ -303,6 +304,46 @@ void main() {
     expect(find.text('Recent conversations'), findsOneWidget);
     expect(find.text('Incomplete'), findsOneWidget);
     expect(find.text('2026-11-29 19:00:00'), findsOneWidget);
+  });
+
+  testWidgets(
+      'first-use notice blocks the app until both confirmations are saved',
+      (tester) async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [databaseProvider.overrideWithValue(db)],
+      child: const SunoDobaraApp(
+        home: FirstUseNotice(child: Scaffold(body: Text('APP_READY'))),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Demo only'), findsOneWidget);
+    expect(find.text('APP_READY'), findsNothing);
+    await tester.scrollUntilVisible(
+        find.text('I understand — continue'), 300);
+    await tester.tap(find.text('I understand — continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('APP_READY'), findsNothing);
+
+    await tester.scrollUntilVisible(
+        find.text('I confirm I am 18 or older.'), 300);
+    await tester.tap(find.text('I confirm I am 18 or older.'));
+    await tester.scrollUntilVisible(
+        find.text(
+            'I will use made-up details only, not real medical or financial information.'),
+        300);
+    await tester.tap(find.text(
+        'I will use made-up details only, not real medical or financial information.'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+        find.text('I understand — continue'), 300);
+    await tester.tap(find.text('I understand — continue'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('APP_READY'), findsOneWidget);
+    expect(await db.hasAcknowledgedDemoNotice(), isTrue);
   });
 }
 

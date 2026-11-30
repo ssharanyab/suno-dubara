@@ -11,30 +11,30 @@ class ItemStatus(StrEnum):
 
 
 class ActionItem(BaseModel):
-    id: str
-    category: str
+    id: str = Field(min_length=1, max_length=128)
+    category: str = Field(min_length=1, max_length=80)
     status: ItemStatus
-    source_phrase: str | None
-    display_text: str
-    spoken_text: str
-    date: str | None = None
-    time: str | None = None
-    amount: str | None = None
-    risk: str | None = None
+    source_phrase: str | None = Field(max_length=2000)
+    display_text: str = Field(min_length=1, max_length=2000)
+    spoken_text: str = Field(min_length=1, max_length=2000)
+    date: str | None = Field(default=None, max_length=64)
+    time: str | None = Field(default=None, max_length=64)
+    amount: str | None = Field(default=None, max_length=500)
+    risk: str | None = Field(default=None, max_length=500)
 
 
 class ClarifyingQuestion(BaseModel):
-    item_id: str
-    prompt: str
-    source_phrase: str
-    choices: list[str] = Field(default_factory=list)
+    item_id: str = Field(min_length=1, max_length=128)
+    prompt: str = Field(min_length=1, max_length=2000)
+    source_phrase: str = Field(min_length=1, max_length=2000)
+    choices: list[str] = Field(default_factory=list, max_length=10)
 
 
 class Extraction(BaseModel):
-    context: str
+    context: str = Field(max_length=4000)
     emergency: bool
-    items: list[ActionItem]
-    questions: list[ClarifyingQuestion] = Field(default_factory=list)
+    items: list[ActionItem] = Field(max_length=50)
+    questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=50)
     sample_mode: bool = False
 
 
@@ -44,16 +44,16 @@ class ExtractRequest(BaseModel):
 
 class AnswerRequest(BaseModel):
     transcript: str = Field(min_length=1, max_length=20000)
-    item_id: str
+    item_id: str = Field(min_length=1, max_length=128)
     answer: str = Field(min_length=1, max_length=2000)
     extraction: Extraction | None = None
 
 
 class CorrectionRequest(BaseModel):
     extraction: Extraction
-    item_id: str
-    field: str
-    value: str | None
+    item_id: str = Field(min_length=1, max_length=128)
+    field: str = Field(min_length=1, max_length=40)
+    value: str | None = Field(max_length=2000)
 
 
 class CorrectionResponse(BaseModel):
@@ -69,7 +69,7 @@ class TranscriptionResponse(BaseModel):
 
 class TtsRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
-    language: str
+    language: str = Field(min_length=1, max_length=16)
 
 
 class TtsResponse(BaseModel):

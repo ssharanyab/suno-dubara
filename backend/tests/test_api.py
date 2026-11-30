@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.middleware import RequestQuota
 from app.services.audio import chunk_ranges, prepare_audio_chunks
 from app.services.providers import extract, speech, transcribe
 from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
@@ -50,6 +51,40 @@ def test_health():
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_request_quota_limits_each_ip_and_resets_the_daily_cap():
+    from datetime import date
+
+    quota = RequestQuota(requests_per_minute=2, daily_cap=3)
+    today = date(2026, 11, 30)
+
+    assert quota.check("192.0.2.1", now=0, today=today) == (None, 0)
+    assert quota.check("192.0.2.1", now=0, today=today) == (None, 0)
+    assert quota.check("192.0.2.1", now=0, today=today) == ("ip", 30)
+    assert quota.check("192.0.2.2", now=0, today=today) == (None, 0)
+    assert quota.check("192.0.2.3", now=0, today=today)[0] == "daily"
+    assert quota.check("192.0.2.3", now=0, today=date(2026, 12, 1)) == (None, 0)
+
+
+def test_api_rejects_oversized_text_request(monkeypatch):
+    monkeypatch.setattr("app.middleware.settings.max_text_request_bytes", 16)
+    response = client.post("/api/extract", json={"transcript": "some words"})
+    assert response.status_code == 413
+
+
+def test_api_rejects_transcripts_over_character_limit():
+    response = client.post("/api/extract", json={"transcript": "x" * 20001})
+    assert response.status_code == 422
+
+
+def test_transcription_rejects_uploads_over_configured_limit(monkeypatch):
+    monkeypatch.setattr("app.routes.api.settings.max_audio_bytes", 4)
+    response = client.post(
+        "/api/transcribe",
+        files={"file": ("recording.wav", b"12345", "audio/wav")},
+    )
+    assert response.status_code == 413
 
 
 def test_extract_is_labelled_demo_without_keys(monkeypatch):

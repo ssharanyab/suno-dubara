@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/theme.dart';
+import 'features/common/first_use_notice.dart';
 import 'features/shell/app_shell.dart';
 
 void main() {
@@ -19,6 +20,6 @@ class SunoDobaraApp extends StatelessWidget {
         title: 'SunoDobara',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
-        home: home ?? const AppShell(),
+        home: home ?? const FirstUseNotice(child: AppShell()),
       );
 }

@@ -325,4 +325,14 @@ class AppDatabase extends _$AppDatabase {
   Future<void> setSetting(String key, String value) =>
       into(appSettings).insertOnConflictUpdate(
           AppSettingsCompanion.insert(key: key, value: value));
+
+  Future<bool> hasAcknowledgedDemoNotice() async {
+    final setting = await (select(appSettings)
+          ..where((row) => row.key.equals('demo_notice_accepted_v1')))
+        .getSingleOrNull();
+    return setting?.value == 'true';
+  }
+
+  Future<void> acknowledgeDemoNotice() =>
+      setSetting('demo_notice_accepted_v1', 'true');
 }
