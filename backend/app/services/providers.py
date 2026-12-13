@@ -24,8 +24,11 @@ from app.services.dates import (
     order_questions,
 )
 from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
+from app.services import hinglish
+from app.services.slots import apply_deterministic, rule_based_extract
 
 GEMINI_URL = "https://generativelanguage.googleapis.com"
+_IST = ZoneInfo("Asia/Kolkata")
 # Natural voice: each Gemini TTS model has its own small free daily quota, so they are tried in turn
 # (best sounding first). A model that answers 429 is skipped until its quota resets.
 GEMINI_TTS_MODELS = [m.strip() for m in (os.getenv("GEMINI_TTS_MODELS") or os.getenv("GEMINI_TTS_MODEL") or
@@ -96,7 +99,6 @@ async def transcribe(chunks: list[tuple[bytes, str]]) -> tuple[str, str, bool]:
     transcripts = []
     language = "en"
     language_detected = False
-    url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
     prompt = (
         "Transcribe only words that are actually spoken. Preserve the wording, "
         "names, Hindi/Hinglish words, and script exactly as heard; do not translate, "
@@ -106,7 +108,11 @@ async def transcribe(chunks: list[tuple[bytes, str]]) -> tuple[str, str, bool]:
     async with httpx.AsyncClient(timeout=90) as client:
         for index, (data, _) in enumerate(chunks, 1):
             payload = None
-            for attempt in range(2):
+            last_exc: Exception | None = None
+            # Main model twice, then the second model once. A segment is never dropped.
+            attempts = [settings.gemini_model, settings.gemini_model] + _models()[1:]
+            for attempt, model in enumerate(attempts):
+                url = f"{GEMINI_URL}/v1beta/models/{model}:generateContent"
                 try:
                     response = await client.post(
                         url,
@@ -128,19 +134,16 @@ async def transcribe(chunks: list[tuple[bytes, str]]) -> tuple[str, str, bool]:
                             "generationConfig": {"temperature": 0},
                         },
                     )
-                    if (response.status_code == 429 or response.status_code >= 500) and attempt == 0:
-                        await asyncio.sleep(0.4)
-                        continue
                     response.raise_for_status()
                     payload = response.json()
                     break
                 except (httpx.HTTPError, ValueError) as exc:
-                    if attempt == 0:
+                    last_exc = exc
+                    if attempt < len(attempts) - 1:
                         await asyncio.sleep(0.4)
                         continue
-                    raise HTTPException(
-                        502,
-                        f"Transcription failed on audio segment {index}; retry the recording.",
+                    raise _provider_error(
+                        exc, f"Transcription failed on audio segment {index}; retry the recording."
                     ) from exc
             if not isinstance(payload, dict):
                 raise HTTPException(
@@ -154,12 +157,58 @@ async def transcribe(chunks: list[tuple[bytes, str]]) -> tuple[str, str, bool]:
                     502,
                     f"Transcription returned an invalid response for segment {index}; retry the recording.",
                 ) from exc
+            text = _clean_transcript(text)
             if text:
                 transcripts.append(text)
                 if not language_detected:
                     language = "hi" if _is_hindi(text) else "en"
                     language_detected = True
     return " ".join(transcripts), language, False
+
+
+RETRYABLE = {429, 502, 503, 504}
+BUSY = "The service is busy right now. Please wait a minute and try again. Your words are saved."
+SLOW = "The service took too long to answer. Please try again. Your words are saved."
+
+
+def _models() -> list[str]:
+    """The main model, then a second model with its own quota."""
+    fallback = settings.gemini_fallback_model
+    return [settings.gemini_model] + ([fallback] if fallback and fallback != settings.gemini_model else [])
+
+
+def _provider_error(exc: Exception, message: str) -> HTTPException:
+    """Turn a provider failure into a friendly, retryable error."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+        return HTTPException(429, BUSY, headers={"Retry-After": "30"})
+    if isinstance(exc, httpx.TimeoutException):
+        return HTTPException(504, SLOW)
+    return HTTPException(502, message)
+
+
+async def _with_models(make_call):
+    """Retry the main model once, then try the second model once. Raises the last error."""
+    last: HTTPException | None = None
+    for index, model in enumerate(_models()):
+        try:
+            if index == 0:
+                return await _retry_once(lambda: make_call(model))
+            return await make_call(model)
+        except HTTPException as exc:
+            if exc.status_code not in RETRYABLE:
+                raise
+            last = exc
+    assert last is not None
+    raise last
+
+
+_NOISE = re.compile(r"[\[\(](?:music|noise|background noise|inaudible|unintelligible|silence|laughs?|"
+                    r"applause|crosstalk|no speech)[^\]\)]*[\]\)]", re.IGNORECASE)
+
+
+def _clean_transcript(text: str) -> str:
+    """Drop transcription markers such as [music] or (inaudible)."""
+    return re.sub(r"\s{2,}", " ", _NOISE.sub(" ", text)).strip()
 
 
 def _verify_sources(extraction: Extraction, transcript: str) -> Extraction:
@@ -173,11 +222,11 @@ def _verify_sources(extraction: Extraction, transcript: str) -> Extraction:
 
 
 async def _retry_once(make_call):
-    """One automatic retry for transient model failures (rate limits, 5xx, malformed JSON)."""
+    """One automatic retry for transient model failures (rate limits, timeouts, 5xx, bad JSON)."""
     try:
         return await make_call()
     except HTTPException as exc:
-        if exc.status_code != 502:
+        if exc.status_code not in RETRYABLE:
             raise
         await asyncio.sleep(0.6)
         return await make_call()
@@ -186,7 +235,13 @@ async def _retry_once(make_call):
 async def extract(transcript: str, language: str | None = None) -> Extraction:
     if not settings.gemini_api_key:
         return sample_extraction()
-    return await _retry_once(lambda: _extract_once(transcript, language))
+    try:
+        return await _with_models(lambda model: _extract_once(transcript, language, model))
+    except HTTPException as exc:
+        if exc.status_code not in RETRYABLE:
+            raise
+        # Limited mode: no model answered, so read the transcript with deterministic rules.
+        return _verify_sources(rule_based_extract(transcript, language), transcript)
 
 
 # How Hindi meant for the ear should be written: everyday words, names as said, numbers as words.
@@ -212,7 +267,7 @@ def _spoken_rule(language: str | None) -> str:
     return " Set spoken_prompt to null."
 
 
-async def _extract_once(transcript: str, language: str | None = None) -> Extraction:
+async def _extract_once(transcript: str, language: str | None = None, model: str | None = None) -> Extraction:
     schema = Extraction.model_json_schema()
     prompt = (
         "Extract only actions explicitly supported by this transcript. Every source_phrase and question "
@@ -222,7 +277,7 @@ async def _extract_once(transcript: str, language: str | None = None) -> Extract
         "details. For every item whose status is not clear, add one entry to questions with that item_id, a short, specific question in simple English asking for exactly the missing or unclear detail (for example the medicine name, the dose, the time, which date, or how much), and choices only when the transcript itself offers alternatives; at most five questions." + _spoken_rule(language) + " " + date_context() + " Return JSON matching this schema: "
         f"{json.dumps(schema)}\nTranscript:\n{transcript}"
     )
-    url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
+    url = f"{GEMINI_URL}/v1beta/models/{model or settings.gemini_model}:generateContent"
     async with httpx.AsyncClient(timeout=60) as client:
         try:
             response = await client.post(
@@ -251,9 +306,11 @@ async def _extract_once(transcript: str, language: str | None = None) -> Extract
             result = result.model_copy(update={"sample_mode": False})
             _verify_sources(result, transcript)
             result = normalize_items(result)
-            return order_questions(clarify_ambiguous_weekday(result, transcript, language=language))
+            result = order_questions(clarify_ambiguous_weekday(result, transcript, language=language))
+            # Deterministic layer: Python dates and amounts, conflicts, slot questions (riskiest first).
+            return _verify_sources(apply_deterministic(result, transcript, language), transcript)
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-            raise HTTPException(502, "Conversation analysis failed; your recording is safe to retry.") from exc
+            raise _provider_error(exc, "Conversation analysis failed; your recording is safe to retry.") from exc
 
 
 def _next_quota_reset(now: float | None = None) -> float:
@@ -501,13 +558,41 @@ async def answer_item(extraction: Extraction, transcript: str, item_id: str, ans
         f"Question asked:\n{question.prompt if question else 'Clarify this item.'}\n"
         f"User answer (verbatim):\n{answer}"
     )
-    updated = await _retry_once(lambda: _answer_once(prompt))
+    try:
+        updated = await _with_models(lambda model: _answer_once(prompt, model))
+    except HTTPException as exc:
+        if exc.status_code not in RETRYABLE:
+            raise
+        return _rule_answer(extraction, target, question, answer)
     updated = updated.model_copy(update={"id": target.id, "source_phrase": target.source_phrase})
     return _replace_item(extraction, updated).model_copy(update={"sample_mode": False})
 
 
-async def _answer_once(prompt: str) -> ActionItem:
-    url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
+def _rule_answer(extraction: Extraction, target: ActionItem, question, answer: str) -> Extraction:
+    """Limited mode: fill only what Python can read for sure (a date, an amount or a time)."""
+    slot = (question.slot if question else None) or ""
+    update: dict = {}
+    if slot in ("date", "deadline", "pickup"):
+        dates = hinglish.distinct_dates(hinglish.resolve_dates(answer, datetime.now(_IST).date()))
+        if len(dates) == 1:
+            update = {"date": dates[0].isoformat(), "status": ItemStatus.clear}
+    elif slot == "amount":
+        found = hinglish.parse_amounts(answer) or [n.value for n in hinglish.parse_numbers(answer)]
+        if len(found) == 1:
+            update = {"amount": hinglish.format_amount(found[0]), "status": ItemStatus.clear}
+    elif slot == "time":
+        times = hinglish.parse_times(answer)
+        if len(times) == 1:
+            update = {"time": times[0], "status": ItemStatus.clear}
+    if not update:
+        # Keep the person's words with the item; it stays to confirm.
+        update = {"display_text": f"{target.display_text} (you said: {answer.strip()})"}
+    return _replace_item(extraction, target.model_copy(update=update)).model_copy(
+        update={"sample_mode": False, "limited_mode": True})
+
+
+async def _answer_once(prompt: str, model: str | None = None) -> ActionItem:
+    url = f"{GEMINI_URL}/v1beta/models/{model or settings.gemini_model}:generateContent"
     async with httpx.AsyncClient(timeout=60) as client:
         try:
             response = await client.post(
@@ -525,7 +610,7 @@ async def _answer_once(prompt: str) -> ActionItem:
                 raise ValueError("Invalid Gemini response")
             return ActionItem.model_validate_json(_candidate_text(payload))
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-            raise HTTPException(502, "Could not understand the answer right now; please try again.") from exc
+            raise _provider_error(exc, "Could not understand the answer right now; please try again.") from exc
 
 
 # ---------------- ask your memory ----------------
@@ -566,10 +651,15 @@ async def ask(request: AskRequest) -> AskResponse:
         return AskResponse(found=False, answer="There are no saved conversations yet.", spoken_answer="", sources=[])
     if not settings.gemini_api_key:
         return _keyword_answer(request)
-    return await _retry_once(lambda: _ask_once(request))
+    try:
+        return await _with_models(lambda model: _ask_once(request, model))
+    except HTTPException as exc:
+        if exc.status_code not in RETRYABLE:
+            raise
+        return _keyword_answer(request).model_copy(update={"sample_mode": False, "limited_mode": True})
 
 
-async def _ask_once(request: AskRequest) -> AskResponse:
+async def _ask_once(request: AskRequest, model: str | None = None) -> AskResponse:
     records = json.dumps([r.model_dump() for r in request.records], ensure_ascii=False)
     spoken = ("in simple spoken Hindi written in Devanagari, under 25 words" if request.language == "hi"
               else "in simple spoken English, under 25 words")
@@ -583,7 +673,7 @@ async def _ask_once(request: AskRequest) -> AskResponse:
         f" Return JSON matching this schema: {json.dumps(AskResponse.model_json_schema())}\n"
         f"Records:\n{records}\nQuestion (verbatim):\n{request.question}"
     )
-    url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
+    url = f"{GEMINI_URL}/v1beta/models/{model or settings.gemini_model}:generateContent"
     async with httpx.AsyncClient(timeout=60) as client:
         try:
             response = await client.post(
@@ -601,7 +691,7 @@ async def _ask_once(request: AskRequest) -> AskResponse:
                 raise ValueError("Invalid Gemini response")
             result = AskResponse.model_validate_json(_candidate_text(payload))
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-            raise HTTPException(502, "Could not search your conversations right now; please try again.") from exc
+            raise _provider_error(exc, "Could not search your conversations right now; please try again.") from exc
     return _verify_ask(result, request)
 
 

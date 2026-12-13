@@ -21,6 +21,8 @@ def _positive_int(name: str, default: int) -> int:
 class Settings:
     gemini_api_key: str | None = os.getenv("GEMINI_API_KEY") or None
     gemini_model: str = os.getenv("GEMINI_MODEL") or "gemini-3.1-flash-lite"
+    # Second model with its own quota, tried after the main model fails twice.
+    gemini_fallback_model: str = os.getenv("GEMINI_FALLBACK_MODEL") or "gemini-3.5-flash-lite"
     max_audio_bytes: int = _positive_int("MAX_AUDIO_BYTES", 16 * 1024 * 1024)
     max_text_request_bytes: int = _positive_int("MAX_TEXT_REQUEST_BYTES", 128 * 1024)
     requests_per_minute: int = _positive_int("REQUESTS_PER_MINUTE", 60)

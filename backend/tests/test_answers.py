@@ -73,16 +73,22 @@ def test_targeted_answer_keeps_id_and_source_and_other_items(monkeypatch):
     assert "User answer (verbatim):\nCrocin" in mock.kwargs["json"]["contents"][0]["parts"][0]["text"]
 
 
-def test_targeted_answer_failure_is_retryable_error(monkeypatch):
+def test_targeted_answer_outage_keeps_words_in_limited_mode(monkeypatch):
     monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
     mock_provider_client(monkeypatch, httpx.Response(500, json={}))
+    extraction = sample_extraction()
     response = client.post(
         "/api/answer",
         json={"transcript": SAMPLE_TRANSCRIPT, "item_id": "night-tablet", "answer": "Dolo",
-              "extraction": sample_extraction().model_dump(mode="json")},
+              "extraction": extraction.model_dump(mode="json")},
     )
-    assert response.status_code == 502
-    assert "try again" in response.json()["detail"]
+    assert response.status_code == 200
+    body = response.json()
+    assert body["limited_mode"] is True and body["sample_mode"] is False
+    night = next(i for i in body["items"] if i["id"] == "night-tablet")
+    assert "(you said: Dolo)" in night["display_text"] and night["status"] == "unclear"
+    # every other item is untouched
+    assert body["items"][0] == extraction.items[0].model_dump(mode="json")
 
 
 def test_sample_answer_is_labelled(monkeypatch):

@@ -28,6 +28,7 @@ class AskAnswer {
     required this.spokenAnswer,
     required this.sources,
     this.sampleMode = false,
+    this.limitedMode = false,
   });
 
   final bool found;
@@ -37,6 +38,7 @@ class AskAnswer {
   /// (conversation id, exact phrase) pairs the answer is based on.
   final List<(int, String)> sources;
   final bool sampleMode;
+  final bool limitedMode; // a word search, because no AI model answered
 }
 
 /// Result of reading a spoken reminder time: a local time, or what to ask next.
@@ -141,6 +143,7 @@ class ApiClient {
       answer: body['answer'] as String? ?? '',
       spokenAnswer: body['spoken_answer'] as String? ?? '',
       sampleMode: body['sample_mode'] as bool? ?? false,
+      limitedMode: body['limited_mode'] as bool? ?? false,
       sources: [
         for (final s in (body['sources'] as List?) ?? const [])
           ((s as Map<String, dynamic>)['record_id'] as int, s['phrase'] as String),

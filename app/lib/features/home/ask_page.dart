@@ -200,6 +200,7 @@ class _AnswerCard extends StatelessWidget {
     return AppCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (answer.sampleMode) const SampleBanner(),
+        if (answer.limitedMode) const LimitedBanner(),
         Text(answer.answer, style: Theme.of(context).textTheme.titleLarge),
         for (final (id, phrase) in answer.sources) ...[
           YouSaid(phrase),

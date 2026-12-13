@@ -111,12 +111,14 @@ class Extraction {
     required this.items,
     this.questions = const [],
     this.sampleMode = false,
+    this.limitedMode = false,
   });
 
   factory Extraction.fromJson(Map<String, dynamic> json) => Extraction(
         context: json['context'] as String? ?? '',
         emergency: json['emergency'] as bool? ?? false,
         sampleMode: json['sample_mode'] as bool? ?? false,
+        limitedMode: json['limited_mode'] as bool? ?? false,
         items: [
           for (final i in (json['items'] as List?) ?? const [])
             ActionItem.fromJson(i as Map<String, dynamic>)
@@ -132,6 +134,9 @@ class Extraction {
   final List<ActionItem> items;
   final List<ClarifyingQuestion> questions;
   final bool sampleMode;
+
+  /// Read with simple rules because no AI model answered: every item needs checking.
+  final bool limitedMode;
 
   ActionItem? item(String id) {
     for (final i in items) {
@@ -155,6 +160,7 @@ class Extraction {
         'items': [for (final i in items) i.toJson()],
         'questions': [for (final q in questions) q.toJson()],
         'sample_mode': sampleMode,
+        'limited_mode': limitedMode,
       };
 }
 

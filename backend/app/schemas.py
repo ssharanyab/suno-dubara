@@ -29,6 +29,7 @@ class ClarifyingQuestion(BaseModel):
     source_phrase: str = Field(min_length=1, max_length=2000)
     choices: list[str] = Field(default_factory=list, max_length=10)
     spoken_prompt: str | None = Field(default=None, max_length=2000)
+    slot: str | None = Field(default=None, max_length=40)  # the empty field this question fills
 
 
 class Extraction(BaseModel):
@@ -37,6 +38,7 @@ class Extraction(BaseModel):
     items: list[ActionItem] = Field(max_length=50)
     questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=50)
     sample_mode: bool = False
+    limited_mode: bool = False  # read with simple rules because no AI model was available
 
 
 class ExtractRequest(BaseModel):
@@ -105,6 +107,7 @@ class AskResponse(BaseModel):
     spoken_answer: str = Field(max_length=2000)
     sources: list[AskSource] = Field(default_factory=list, max_length=5)
     sample_mode: bool = False
+    limited_mode: bool = False
 
 
 class ReminderTimeRequest(BaseModel):

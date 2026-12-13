@@ -19,6 +19,7 @@ from app.schemas import (
 from app.services.audio import prepare_audio_chunks
 from app.services.providers import answer_item, ask, correction, extract, reminder_time_from_model, speech, transcribe
 from app.services.reminder_time import IST, parse_reminder_time
+from app.services.slots import is_off_topic
 from app.services.dates import clarify_ambiguous_weekday, order_questions
 from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
 
@@ -41,6 +42,10 @@ async def transcribe_audio(file: UploadFile = File(...)):
 
 @router.post("/extract")
 async def extract_actions(request: ExtractRequest):
+    if is_off_topic(request.transcript):
+        raise HTTPException(
+            422, "I couldn’t find any words about a conversation. Please say it again, close to the phone."
+        )
     if not settings.gemini_api_key:
         result = order_questions(clarify_ambiguous_weekday(sample_extraction(), SAMPLE_TRANSCRIPT))
         result.context = f"Sample mode (example, not your recording) — {result.context}"
@@ -87,7 +92,10 @@ async def reminder_time(request: ReminderTimeRequest):
         return ReminderTimeResponse(at=parsed.at.strftime("%Y-%m-%dT%H:%M"))
     if parsed.needs == "period":
         return ReminderTimeResponse(needs="period")
-    day, time = await reminder_time_from_model(request.text)
+    try:
+        day, time = await reminder_time_from_model(request.text)
+    except HTTPException:
+        return ReminderTimeResponse(needs="time")  # ask again rather than fail
     try:
         at = datetime.strptime(f"{day} {time}", "%Y-%m-%d %H:%M").replace(tzinfo=IST) if day and time else None
     except ValueError:

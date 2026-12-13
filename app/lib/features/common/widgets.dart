@@ -99,6 +99,18 @@ class SampleBanner extends StatelessWidget {
       background: AppColors.amberSoft);
 }
 
+/// Shown when the server read the words with simple rules because no AI model answered.
+class LimitedBanner extends StatelessWidget {
+  const LimitedBanner({super.key});
+
+  @override
+  Widget build(BuildContext context) => const _Notice(
+      icon: Icons.rule_outlined,
+      text: 'Basic mode. The AI service was busy, so this was read with simple rules. Please check every item.',
+      color: AppColors.amber,
+      background: AppColors.amberSoft);
+}
+
 class MedicineNotice extends StatelessWidget {
   const MedicineNotice({super.key});
 

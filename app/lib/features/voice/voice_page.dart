@@ -467,6 +467,7 @@ class _VoicePageState extends ConsumerState<VoicePage> {
     return _list([
       if (_flow.extraction?.emergency ?? false) const EmergencyBanner(),
       if (_flow.sampleMode) const SampleBanner(),
+      if (_flow.extraction?.limitedMode ?? false) const LimitedBanner(),
       Text('Question ${_flow.questionNumber} of ${_flow.questionTotal}',
           style: const TextStyle(fontSize: 15, color: AppColors.secondary, fontFeatures: [FontFeature.tabularFigures()])),
       const SizedBox(height: Space.m),
@@ -658,6 +659,7 @@ class _VoicePageState extends ConsumerState<VoicePage> {
     return _list([
       if (ext.emergency) const EmergencyBanner(),
       if (ext.sampleMode) const SampleBanner(),
+      if (ext.limitedMode) const LimitedBanner(),
       Text('Here’s what I understood', style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: Space.s),
       Text(ext.context, style: Theme.of(context).textTheme.bodyLarge),

@@ -157,4 +157,11 @@ void main() {
     expect(guessLanguage('डॉक्टर ने कहा'), 'hi');
     expect(guessLanguage('Blood test next Monday at the clinic'), 'en');
   });
+
+  test('basic mode from the server is kept and saved with the extraction', () {
+    final e = Extraction.fromJson({'context': 'c', 'emergency': false, 'items': [], 'limited_mode': true});
+    expect(e.limitedMode, isTrue);
+    expect(Extraction.fromJson(e.toJson()).limitedMode, isTrue);
+    expect(Extraction.fromJson({'context': 'c', 'emergency': false, 'items': []}).limitedMode, isFalse);
+  });
 }

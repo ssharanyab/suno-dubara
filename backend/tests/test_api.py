@@ -335,20 +335,35 @@ def test_configured_provider_failure_is_not_replaced_with_sample(monkeypatch):
     assert "sample_mode" not in response.json()
 
 
-def test_gemini_http_failure_returns_502_without_sample_fallback(monkeypatch):
+def test_gemini_outage_falls_back_to_labelled_limited_mode_not_sample(monkeypatch):
+    """Main model fails twice, the second model once: rules read the real transcript, clearly labelled."""
     monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
-    mock_provider_client(
-        monkeypatch,
-        httpx.Response(503, json={"error": {"message": "unavailable"}}),
-    )
+    monkeypatch.setattr("app.services.providers.asyncio.sleep", _no_sleep)
+    calls = []
 
-    response = client.post("/api/extract", json={"transcript": "real words"})
+    class Failing(MockAsyncClient):
+        async def post(self, url, **kwargs):
+            calls.append(url)
+            return await super().post(url, **kwargs)
 
-    assert response.status_code == 502
-    assert response.json()["detail"] == (
-        "Conversation analysis failed; your recording is safe to retry."
-    )
-    assert "sample_mode" not in response.json()
+    failing = Failing(httpx.Response(503, json={"error": {"message": "unavailable"}}))
+    monkeypatch.setattr("app.services.providers.httpx.AsyncClient", lambda **_: failing)
+
+    response = client.post("/api/extract", json={"transcript": "Bijli ka bill 2400 rupees parso tak bharna hai."})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["limited_mode"] is True and body["sample_mode"] is False
+    assert [u.split("/models/")[1].split(":")[0] for u in calls] == [
+        "gemini-3.1-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+    item = body["items"][0]
+    assert item["source_phrase"] == "Bijli ka bill 2400 rupees parso tak bharna hai"
+    assert item["amount"] == "₹2,400" and item["status"] != "clear"
+    assert "Doctor bola" not in str(body)  # never the sample
+
+
+async def _no_sleep(*_):
+    return None
 
 
 def test_answer_uses_gemini_with_original_transcript_and_reply(monkeypatch):
@@ -508,3 +523,18 @@ def test_next_monday_is_ambiguous_on_sunday():
         "Monday, 30 November 2026",
         "Monday, 7 December 2026",
     ]
+
+
+def test_out_of_credit_402_also_falls_back_to_limited_mode(monkeypatch):
+    """A project with no prepaid credit answers 402: still a labelled basic reading, never a crash."""
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
+    monkeypatch.setattr("app.services.providers.asyncio.sleep", _no_sleep)
+    mock_provider_client(
+        monkeypatch, httpx.Response(402, json={"error": {"message": "Your prepayment credits are depleted."}}))
+
+    response = client.post("/api/extract", json={"transcript": "Kal subah 8 baje Dolo 650 ek goli khane ke baad leni hai."})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["limited_mode"] is True and body["sample_mode"] is False
+    assert body["items"] and all(i["status"] != "clear" for i in body["items"])
