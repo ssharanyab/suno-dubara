@@ -303,3 +303,20 @@ def test_only_day_and_time_questions_are_asked_aloud_at_most_two():
     assert {q.slot for q in r.ask_later} & {"medicine_name", "food", "dose"}
     asked = {(q.item_id, q.prompt) for q in r.questions}
     assert not asked & {(q.item_id, q.prompt) for q in r.ask_later}  # never both asked and listed
+
+
+def test_how_i_checked_this_comes_from_python_not_the_model():
+    transcript = "Parso blood test karana hai. Kal subah Dolo leni hai."
+    items = [
+        ActionItem(id="t", category="medical test", status=ItemStatus.clear, source_phrase="Parso blood test karana hai",
+                   display_text="Blood test", spoken_text="Blood test", checks=["made up by the model"]),
+        ActionItem(id="d", category="medication", status=ItemStatus.unclear, source_phrase="Kal subah Dolo leni hai",
+                   display_text="Take Dolo", spoken_text="Take Dolo"),
+    ]
+    r = apply_deterministic(Extraction(context="c", emergency=False, items=items), transcript, "hi", SUN)
+    test, dolo = r.items
+    assert "made up by the model" not in test.checks
+    assert test.checks[0] == "Your exact words were found in the recording: “Parso blood test karana hai”"
+    assert any("Date worked out from “Parso”: Tuesday, 15 December 2026" in c for c in test.checks)
+    assert any(c.startswith("Recognised as a medicine") for c in dolo.checks)
+    assert any(c.startswith("Asked you:") or c.startswith("Not needed for the reminder") for c in dolo.checks)

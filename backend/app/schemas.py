@@ -21,6 +21,8 @@ class ActionItem(BaseModel):
     time: str | None = Field(default=None, max_length=64)
     amount: str | None = Field(default=None, max_length=500)
     risk: str | None = Field(default=None, max_length=500)
+    # "How I checked this": written by the server's own checks, never taken from the model.
+    checks: list[str] = Field(default_factory=list, max_length=12)
 
 
 class ClarifyingQuestion(BaseModel):

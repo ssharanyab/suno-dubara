@@ -347,8 +347,42 @@ def apply_deterministic(extraction: Extraction, transcript: str, language: str |
     later = [q for q in questions if q not in asked_aloud]
     # Emergency words show the 112 banner whatever the model decided.
     emergency = extraction.emergency or bool(EMERGENCY.search(transcript))
+    items = [_with_checks(i, transcript, today, asked_aloud, later) for i in items]
     return extraction.model_copy(update={"items": items, "questions": asked_aloud,
                                          "ask_later": later[:MAX_LATER], "emergency": emergency})
+
+
+def _with_checks(item: ActionItem, transcript: str, today: date, asked: list[ClarifyingQuestion],
+                 later: list[ClarifyingQuestion]) -> ActionItem:
+    """The trail behind one item, from Python's own checks. Any text the model put here is replaced."""
+    seg = item.source_phrase or ""
+    checks: list[str] = []
+    if seg and seg.casefold() in transcript.casefold():
+        checks.append(f"Your exact words were found in the recording: “{seg}”")
+    if detect_category(f"{seg} {item.display_text}", "") == "medicine":
+        checks.append("Recognised as a medicine from your words, not from the AI’s label")
+    for m in hg.resolve_dates(seg, today):
+        if m.value:
+            checks.append(f"Date worked out from “{m.phrase}”: {_fmt_date(m.value)} (today is {_fmt_date(today)})")
+        elif m.choices:
+            checks.append(f"“{m.phrase}” could mean {' or '.join(_fmt_date(d) for d in m.choices)}, so I asked")
+        elif m.vague:
+            checks.append(f"“{m.phrase}” is not one day, so I did not pick one")
+    times = hg.parse_times(seg)
+    if len(times) == 1 and item.time == times[0]:
+        checks.append(f"Time read from your words: {times[0]}")
+    amounts = hg.parse_amounts(seg)
+    if len(amounts) == 1 and item.amount == hg.format_amount(amounts[0]):
+        checks.append(f"Amount read from your words: {item.amount}")
+    if item.status == ItemStatus.conflicting:
+        checks.append("Two different values were said, so I did not choose one")
+    for q in asked:
+        if q.item_id == item.id:
+            checks.append(f"Asked you: “{q.prompt}”")
+    for q in later:
+        if q.item_id == item.id:
+            checks.append(f"Not needed for the reminder, so not asked aloud; listed to check: “{q.prompt}”")
+    return item.model_copy(update={"checks": checks[:12]})
 
 
 MAX_SPOKEN_QUESTIONS = 2

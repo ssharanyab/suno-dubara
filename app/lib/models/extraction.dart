@@ -20,6 +20,7 @@ class ActionItem {
     this.time,
     this.amount,
     this.risk,
+    this.checks = const [],
   });
 
   factory ActionItem.fromJson(Map<String, dynamic> json) => ActionItem(
@@ -35,6 +36,7 @@ class ActionItem {
         time: json['time'] as String?,
         amount: json['amount'] as String?,
         risk: json['risk'] as String?,
+        checks: [for (final c in (json['checks'] as List?) ?? const []) c.toString()],
       );
 
   final String id;
@@ -48,8 +50,15 @@ class ActionItem {
   final String? amount;
   final String? risk;
 
+  /// "How I checked this": the server's own checks for this item (quote, date, what was asked).
+  final List<String> checks;
+
   bool get isClear => status == ItemStatus.clear;
-  bool get isMedicine => category.toLowerCase().contains('medic');
+
+  /// From the server's word check, or a medicine label; "medical test" is not a medicine.
+  bool get isMedicine =>
+      checks.any((c) => c.startsWith('Recognised as a medicine')) ||
+      RegExp(r'\b(medicines?|medications?|tablets?|drugs?|dose|prescription)\b').hasMatch(category.toLowerCase());
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -62,6 +71,7 @@ class ActionItem {
         'time': time,
         'amount': amount,
         'risk': risk,
+        'checks': checks,
       };
 }
 

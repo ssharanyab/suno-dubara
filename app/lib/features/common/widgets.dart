@@ -99,6 +99,33 @@ class SampleBanner extends StatelessWidget {
       background: AppColors.amberSoft);
 }
 
+/// "How I checked this": the server's own checks behind one item, folded away until asked for.
+class HowIChecked extends StatelessWidget {
+  const HowIChecked(this.checks, {super.key});
+  final List<String> checks;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: Space.s),
+          leading: const Icon(Icons.fact_check_outlined, size: 20, color: AppColors.secondary),
+          title: const Text('How I checked this', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+          children: [
+            for (final c in checks)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Space.xs),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('✓ ', style: TextStyle(fontSize: 15, color: AppColors.secondary)),
+                  Expanded(child: Text(c, style: const TextStyle(fontSize: 15, color: AppColors.secondary))),
+                ]),
+              ),
+          ],
+        ),
+      );
+}
+
 /// Details that were not asked aloud because a reminder does not need them. Kept, never guessed.
 class AskLaterCard extends StatelessWidget {
   const AskLaterCard({super.key, required this.ext});
@@ -265,6 +292,7 @@ class PreviewActionCard extends StatelessWidget {
               child: Text(item.risk!, style: Theme.of(context).textTheme.bodySmall),
             ),
           const TrustLine(),
+          if (item.checks.isNotEmpty) HowIChecked(item.checks),
           const SizedBox(height: Space.m),
           Wrap(spacing: Space.s, runSpacing: Space.s, children: [
             OutlinedButton.icon(onPressed: onListen, icon: const Icon(Icons.volume_up_outlined, size: 20), label: const Text('Listen')),

@@ -173,4 +173,13 @@ void main() {
     expect(e.askLater.single.prompt, 'What is the name of this medicine?');
     expect(Extraction.fromJson(e.toJson()).askLater.single.sourcePhrase, 'goli leni hai');
   });
+
+  test('checks are kept and a medical test is not a medicine', () {
+    ActionItem item(String category, [List<String> checks = const []]) => ActionItem.fromJson({
+          'id': 'x', 'category': category, 'status': 'clear', 'display_text': 'd', 'checks': checks});
+    expect(item('Medical Test').isMedicine, isFalse);
+    expect(item('medication').isMedicine, isTrue);
+    expect(item('health', ['Recognised as a medicine from your words, not from the AI’s label']).isMedicine, isTrue);
+    expect(ActionItem.fromJson(item('x', ['a', 'b']).toJson()).checks, ['a', 'b']);
+  });
 }

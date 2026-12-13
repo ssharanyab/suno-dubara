@@ -564,7 +564,8 @@ async def answer_item(extraction: Extraction, transcript: str, item_id: str, ans
         if exc.status_code not in RETRYABLE:
             raise
         return _rule_answer(extraction, target, question, answer)
-    updated = updated.model_copy(update={"id": target.id, "source_phrase": target.source_phrase})
+    updated = updated.model_copy(update={"id": target.id, "source_phrase": target.source_phrase,
+                                         "checks": (target.checks + [f"You answered: “{answer.strip()}”"])[-12:]})
     return _replace_item(extraction, updated).model_copy(update={"sample_mode": False})
 
 
@@ -587,6 +588,7 @@ def _rule_answer(extraction: Extraction, target: ActionItem, question, answer: s
     if not update:
         # Keep the person's words with the item; it stays to confirm.
         update = {"display_text": f"{target.display_text} (you said: {answer.strip()})"}
+    update["checks"] = (target.checks + [f"You answered: “{answer.strip()}” (read with simple rules)"])[-12:]
     return _replace_item(extraction, target.model_copy(update=update)).model_copy(
         update={"sample_mode": False, "limited_mode": True})
 
