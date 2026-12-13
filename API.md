@@ -35,3 +35,11 @@ JSON body: `{"text":"...","language":"hi"}`. The client uses browser TTS first. 
 ## Configuration and privacy
 
 `GEMINI_API_KEY` enables Gemini requests; `GEMINI_MODEL` defaults to `gemini-3.1-flash-lite`. Gemini 3.8 Flash-Lite TTS is used only when the browser has no suitable voice. Corrections remain targeted local field updates and return an undo snapshot. No transcript, audio, or key is written to logs or a database. Audio goes to Google for transcription, transcript text for extraction/answers, and speech text for server TTS only when needed. Google's free tier may use prompts, audio, and generated responses to improve its products and services; human reviewers may process some data. Do not send sensitive, confidential, or personal information. Provider/network/validation errors are returned as retryable failures, not replaced with sample output.
+
+## Natural voice (`/api/tts`)
+
+- Gemini speaks every read-back and question in a warm voice (default `Aoede`; set `GEMINI_TTS_VOICE`, e.g. `Leda`, `Sulafat` or `Achird`). The delivery style is sent as a separate style tag, never inside the spoken words; models that do not accept a style tag get the words alone.
+- Each Gemini TTS model has its own small free daily quota, so four are tried in turn (`GEMINI_TTS_MODELS`, default `gemini-3.8-flash-tts, gemini-3.8-flash-lite-tts, gemini-3.1-flash-tts-preview, gemini-2.5-flash-preview-tts`). A model that answers 429 is skipped until its quota resets (midnight US Pacific).
+- Every clip is cached on disk (`backend/.tts_cache`, gitignored), so a repeated line plays instantly and costs nothing.
+- Audio far longer than its text (a model reading its instructions aloud) is rejected and retaken.
+- Only if every model is out of quota does the app use the browser voice, choosing the most natural one installed (Google, Natural, Enhanced or Online voices first). For an unlimited natural voice, enable billing on the Gemini key.

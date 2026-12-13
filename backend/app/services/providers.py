@@ -1,9 +1,15 @@
 import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import os
 import base64
 import json
+import hashlib
+import io
 import re
-from collections import OrderedDict
+import time
+import wave
+from pathlib import Path
 
 import httpx
 from fastapi import HTTPException
@@ -20,17 +26,28 @@ from app.services.dates import (
 from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
 
 GEMINI_URL = "https://generativelanguage.googleapis.com"
-GEMINI_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL") or "gemini-3.8-flash-lite-tts"  # flash-tts: only 10 requests/day on the free tier
-GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE") or "Kore"
+# Natural voice: each Gemini TTS model has its own small free daily quota, so they are tried in turn
+# (best sounding first). A model that answers 429 is skipped until its quota resets.
+GEMINI_TTS_MODELS = [m.strip() for m in (os.getenv("GEMINI_TTS_MODELS") or os.getenv("GEMINI_TTS_MODEL") or
+                     "gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview,"
+                     "gemini-2.5-flash-preview-tts").split(",") if m.strip()]
+GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE") or "Aoede"  # natural female Hindi, chosen by the team from voice samples; Leda bright, Sulafat warm, Achird male
+TTS_CACHE_DIR = Path(os.getenv("TTS_CACHE_DIR") or Path(__file__).resolve().parents[2] / ".tts_cache")
+_tts_exhausted: dict[str, float] = {}  # model -> time its quota resets
 
 
 def speech_style(language: str) -> str:
-    """Ask for a warm, natural human delivery rather than a flat read-out."""
-    accent = "a natural Indian Hindi speaker" if language == "hi" else "a natural Indian English speaker"
-    return (
-        f"Speak like {accent}: warm, calm and caring, at an unhurried conversational pace, "
-        "like a kind family member helping an older person. Natural intonation and pauses, not robotic."
-    )
+    """How the line should sound. Sent as a separate style tag, never inside the spoken text
+    (inline instructions are sometimes read aloud)."""
+    if language == "hi":
+        return ("Everyday spoken Hindustani from North India, like a caring granddaughter talking to her "
+                "grandmother on the phone: warm, a gentle smile in the voice, relaxed pace, small pauses at commas "
+                "and full stops, rising tone on questions. Say English words such as tablet, test or doctor the way "
+                "Indians do in Hindi, not with an American accent. Conversational, not a newsreader, not formal "
+                "or Sanskritised, not an announcement.")
+    return ("Natural Indian English, like a caring grandchild talking to an older relative on the phone: warm, "
+            "a gentle smile in the voice, relaxed pace, small pauses at commas, rising tone on questions. "
+            "Not a newsreader, not an announcement.")
 
 
 def _candidate_text(payload: dict) -> str:
@@ -172,11 +189,25 @@ async def extract(transcript: str, language: str | None = None) -> Extraction:
     return await _retry_once(lambda: _extract_once(transcript, language))
 
 
+# How Hindi meant for the ear should be written: everyday words, names as said, numbers as words.
+_SPOKEN_HINDI = (
+    "natural spoken Hindi as an Indian family member would say it aloud, written in Devanagari; use everyday "
+    "words (दवाई, गोली, टेस्ट, डॉक्टर) rather than formal or Sanskritised Hindi; keep medicine and person names "
+    "exactly as said; write times, doses and amounts as spoken words (सुबह आठ बजे, दो गोली, पाँच सौ रुपये)"
+)
+
+
+def _spoken_text_rule(language: str | None) -> str:
+    if language == "hi":
+        return f" spoken_text: the same action in {_SPOKEN_HINDI}, under 20 words,"
+    return " English spoken_text,"
+
+
 def _spoken_rule(language: str | None) -> str:
     if language == "hi":
         return (
-            " For every question also give spoken_prompt: the same question in simple spoken Hindi, "
-            "written in Devanagari, under 15 words, polite and calm; keep medicine and person names as said."
+            " For every question also give spoken_prompt: the same question in " + _SPOKEN_HINDI +
+            ", under 15 words, polite and calm."
         )
     return " Set spoken_prompt to null."
 
@@ -187,7 +218,7 @@ async def _extract_once(transcript: str, language: str | None = None) -> Extract
         "Extract only actions explicitly supported by this transcript. Every source_phrase and question "
         "source_phrase must be copied verbatim as a contiguous substring from this transcript; never "
         "combine separate phrases. Preserve exact source phrases, "
-        "use null for unknown values, use English display_text/spoken_text, flag unclear or conflicting "
+        "use null for unknown values, use English display_text," + _spoken_text_rule(language) + " flag unclear or conflicting "
         "details. For every item whose status is not clear, add one entry to questions with that item_id, a short, specific question in simple English asking for exactly the missing or unclear detail (for example the medicine name, the dose, the time, which date, or how much), and choices only when the transcript itself offers alternatives; at most five questions." + _spoken_rule(language) + " " + date_context() + " Return JSON matching this schema: "
         f"{json.dumps(schema)}\nTranscript:\n{transcript}"
     )
@@ -225,97 +256,196 @@ async def _extract_once(transcript: str, language: str | None = None) -> Extract
             raise HTTPException(502, "Conversation analysis failed; your recording is safe to retry.") from exc
 
 
-# Generated speech by (language, text). The free TTS tier allows only a few requests a day,
-# and the app repeats the same phrases (headlines, questions after a reload), so reuse them.
-SPEECH_CACHE_SIZE = 128
-_speech_cache: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
+def _next_quota_reset(now: float | None = None) -> float:
+    """Gemini free quotas reset at midnight US Pacific time."""
+    pacific = ZoneInfo("America/Los_Angeles")
+    current = datetime.fromtimestamp(now or time.time(), pacific)
+    midnight = current.replace(hour=0, minute=0, second=0, microsecond=0)
+    from datetime import timedelta
+    return (midnight + timedelta(days=1)).timestamp()
+
+
+def _retry_after(response: httpx.Response, now: float | None = None) -> float:
+    """Seconds until Google will accept this model again. A per-minute limit says a few seconds and
+    the daily quota says hours; without either hint, assume the daily quota (midnight US Pacific)."""
+    now = now or time.time()
+    try:
+        error = response.json().get("error", {})
+    except ValueError:
+        error = {}
+    for detail in error.get("details", []) if isinstance(error, dict) else []:
+        delay = detail.get("retryDelay") if isinstance(detail, dict) else None
+        if isinstance(delay, str) and (m := re.fullmatch(r"([\d.]+)s", delay)):
+            return float(m.group(1))
+    message = error.get("message", "") if isinstance(error, dict) else ""
+    m = re.search(r"retry in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", message)
+    if m and any(m.groups()):
+        hours, minutes, seconds = (float(g) if g else 0.0 for g in m.groups())
+        return hours * 3600 + minutes * 60 + seconds
+    return _next_quota_reset(now) - now
+
+
+def _wav_bytes(data: bytes) -> bytes:
+    """Gemini returns WAV or raw 24 kHz 16-bit mono PCM; browsers need WAV."""
+    if data[:4] == b"RIFF":
+        return data
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(data)
+    return out.getvalue()
+
+
+def _wav_seconds(data: bytes) -> float:
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            return w.getnframes() / float(w.getframerate())
+    except (wave.Error, EOFError, ZeroDivisionError):
+        return 0.0
+
+
+def _plausible_length(seconds: float, text: str) -> bool:
+    """Reject audio far longer than the text: a sign the model also spoke its style instructions."""
+    return 0.2 < seconds <= 4.0 + 0.2 * len(text)
+
+
+def _tts_cache_path(text: str, language: str) -> Path:
+    key = hashlib.sha256(f"v2|{GEMINI_TTS_VOICE}|{language}|{speech_style(language)}|{text}".encode()).hexdigest()
+    return TTS_CACHE_DIR / f"{key[:40]}.wav"
+
+
+def _audio_from_interaction(payload: dict) -> bytes:
+    steps = payload.get("steps") if isinstance(payload, dict) else None
+    if not isinstance(steps, list):
+        raise ValueError("Invalid Gemini speech response")
+    audio_data = next(
+        (
+            block.get("data")
+            for step in steps
+            if isinstance(step, dict) and isinstance(step.get("content"), list)
+            for block in step["content"]
+            if isinstance(block, dict) and block.get("type") == "audio" and isinstance(block.get("data"), str)
+        ),
+        None,
+    )
+    if not audio_data:
+        raise ValueError("Missing Gemini speech audio")
+    return base64.b64decode(audio_data, validate=True)
+
+
+_TTS_NO_STYLE: set[str] = set()  # models that refuse a separate style tag
+
+
+async def _speak_plain(client: httpx.AsyncClient, model: str, text: str) -> bytes:
+    """Older/preview TTS models: the words only, no style text that could be read aloud."""
+    response = await client.post(
+        f"{GEMINI_URL}/v1beta/models/{model}:generateContent",
+        headers=_headers(),
+        json={
+            "contents": [{"parts": [{"text": text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_TTS_VOICE}}},
+            },
+        },
+    )
+    response.raise_for_status()
+    part = response.json()["candidates"][0]["content"]["parts"][0]["inlineData"]
+    return _wav_bytes(base64.b64decode(part["data"], validate=True))
+
+
+async def _speak_once(client: httpx.AsyncClient, model: str, text: str, language: str) -> bytes:
+    if model in _TTS_NO_STYLE:
+        return await _speak_plain(client, model, text)
+    try:
+        return await _speak_styled(client, model, text, language)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 400 and "not supported" in exc.response.text:
+            _TTS_NO_STYLE.add(model)
+            return await _speak_plain(client, model, text)
+        raise
+
+
+async def _speak_styled(client: httpx.AsyncClient, model: str, text: str, language: str) -> bytes:
+    response = await client.post(
+        f"{GEMINI_URL}/v1beta/interactions",
+        headers=_headers(),
+        json={
+            "model": model,
+            "input": [{"type": "user_input", "content": [{
+                "type": "text",
+                "text": text,
+                "annotations": [{"type": "speech_metadata", "style": speech_style(language)}],
+            }]}],
+            "response_format": {"type": "audio"},
+            "generation_config": {"speech_config": [{"voice": GEMINI_TTS_VOICE}]},
+        },
+    )
+    response.raise_for_status()
+    return _wav_bytes(_audio_from_interaction(response.json()))
+
+
+def _speech_result(audio: bytes, source: str) -> dict:
+    return {"provider": "gemini", "audio_base64": base64.b64encode(audio).decode("ascii"),
+            "content_type": "audio/wav", "cached": source == "cache"}
+
+
 _speech_in_flight: dict[tuple[str, str], "asyncio.Future[dict]"] = {}
 
 
 async def speech(text: str, language: str) -> dict:
-    if not settings.gemini_api_key:
-        return {"provider": "browser", "audio_base64": None, "content_type": None}
+    """Requests for the same line at the same moment (a prefetch and a replay) share one generation."""
     key = (language, text)
-    if key in _speech_cache:
-        _speech_cache.move_to_end(key)
-        return _speech_cache[key]
     pending = _speech_in_flight.get(key)
     if pending is not None:
         return await asyncio.shield(pending)
     task = asyncio.ensure_future(_generate_speech(text, language))
     _speech_in_flight[key] = task
     try:
-        result = await task
+        return await task
     finally:
         _speech_in_flight.pop(key, None)
-    _speech_cache[key] = result
-    if len(_speech_cache) > SPEECH_CACHE_SIZE:
-        _speech_cache.popitem(last=False)
-    return result
 
 
 async def _generate_speech(text: str, language: str) -> dict:
+    """Natural Gemini voice. Cached on disk, so a line is generated once and replayed free;
+    several TTS models are tried in turn, so one model's daily quota does not end the natural voice."""
+    if not settings.gemini_api_key:
+        return {"provider": "browser", "audio_base64": None, "content_type": None}
+    cache = _tts_cache_path(text, language)
+    if cache.exists():
+        return _speech_result(cache.read_bytes(), "cache")
+    last_exc: Exception | None = None
     async with httpx.AsyncClient(timeout=60) as client:
-        try:
-            response = await client.post(
-                f"{GEMINI_URL}/v1beta/interactions",
-                headers=_headers(),
-                json={
-                    "model": GEMINI_TTS_MODEL,
-                    "input": [
-                        {
-                            "type": "user_input",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": text,
-                                    "annotations": [
-                                        {
-                                            "type": "speech_metadata",
-                                            "style": speech_style(language),
-                                        }
-                                    ],
-                                }
-                            ],
-                        }
-                    ],
-                    "response_format": {"type": "audio"},
-                    "generation_config": {
-                        "speech_config": [{"voice": GEMINI_TTS_VOICE}],
-                    },
-                },
-            )
-            response.raise_for_status()
-            payload = response.json()
-            steps = payload.get("steps") if isinstance(payload, dict) else None
-            if not isinstance(steps, list):
-                raise ValueError("Invalid Gemini speech response")
-            audio_data = next(
-                (
-                    block.get("data")
-                    for step in steps
-                    if isinstance(step, dict) and isinstance(step.get("content"), list)
-                    for block in step["content"]
-                    if isinstance(block, dict)
-                    and block.get("type") == "audio"
-                    and isinstance(block.get("data"), str)
-                ),
-                None,
-            )
-            if not audio_data:
-                raise ValueError("Missing Gemini speech audio")
-            base64.b64decode(audio_data, validate=True)
-            return {
-                "provider": "gemini",
-                "audio_base64": audio_data,
-                "content_type": "audio/wav",
-            }
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 429:
-                raise HTTPException(429, "Spoken replies are paused for now; the text is still available.") from exc
-            raise HTTPException(502, "Speech playback failed; the text is still available.") from exc
-        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-            raise HTTPException(502, "Speech playback failed; the text is still available.") from exc
+        for model in GEMINI_TTS_MODELS:
+            if _tts_exhausted.get(model, 0) > time.time():
+                continue
+            for _attempt in range(2):  # a second take if the first one spoke the style aloud
+                try:
+                    audio = await _speak_once(client, model, text, language)
+                except httpx.HTTPStatusError as exc:
+                    last_exc = exc
+                    if exc.response.status_code == 429:
+                        _tts_exhausted[model] = time.time() + _retry_after(exc.response)
+                    break  # next model
+                except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+                    last_exc = exc
+                    break
+                if _plausible_length(_wav_seconds(audio), text):
+                    try:
+                        TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                        cache.write_bytes(audio)
+                    except OSError:
+                        pass  # caching is a bonus; the voice still plays
+                    return _speech_result(audio, model)
+                last_exc = ValueError("Gemini speech audio was not the requested line")
+    out_of_quota = isinstance(last_exc, httpx.HTTPStatusError) and last_exc.response.status_code == 429
+    if last_exc is None or out_of_quota:  # every model is out of quota for today
+        raise HTTPException(429, "The voice is busy right now. Please try again later; the text is still shown.",
+                            headers={"Retry-After": "3600"})
+    raise HTTPException(502, "Speech playback failed; the text is still available.") from last_exc
 
 
 def correction(extraction: Extraction, item_id: str, field: str, value: str | None) -> tuple[Extraction, Extraction]:
@@ -363,7 +493,8 @@ async def answer_item(extraction: Extraction, transcript: str, item_id: str, ans
         "answer does not clearly resolve the question (for example it is off-topic, inaudible or "
         "'I don't know'), keep status 'unclear' and leave unknown fields null. Keep the same id and "
         "source_phrase. Times are HH:MM 24-hour. " + date_context() + " Use English "
-        "display_text and spoken_text and keep names exactly as spoken. Return only the item as JSON "
+        "display_text and keep names exactly as spoken. Write spoken_text in the same language and script as the "
+        "item's current spoken_text; if that is Hindi, use " + _SPOKEN_HINDI + ". Return only the item as JSON "
         f"matching this schema: {json.dumps(ActionItem.model_json_schema())}\n"
         f"Original conversation:\n{transcript}\n"
         f"Item:\n{target.model_dump_json()}\n"

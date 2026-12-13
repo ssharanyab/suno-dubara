@@ -149,32 +149,176 @@ def test_gemini_extraction_request_validates_schema_and_sources(monkeypatch):
     assert mock.kwargs["json"]["generationConfig"]["responseMimeType"] == "application/json"
 
 
-def test_gemini_speech_uses_free_tts_model_and_returns_audio(monkeypatch):
+@pytest.mark.parametrize("language", ["hi", "en"])
+def test_read_back_text_is_written_for_the_ear_in_the_reply_language(monkeypatch, language):
     monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
-    audio = base64.b64encode(b"RIFF-test-audio").decode("ascii")
+    extraction = sample_extraction().model_copy(update={"sample_mode": False})
     mock = mock_provider_client(
         monkeypatch,
-        httpx.Response(
-            200,
-            json={
-                "steps": [
-                    {
-                        "type": "model_output",
-                        "content": [{"type": "audio", "data": audio}],
-                    }
-                ]
-            },
-        ),
+        httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": extraction.model_dump_json()}]}}]}),
     )
+
+    asyncio.run(extract(SAMPLE_TRANSCRIPT, language=language))
+
+    prompt = mock.kwargs["json"]["contents"][0]["parts"][0]["text"]
+    if language == "hi":
+        assert "spoken_text: the same action in natural spoken Hindi" in prompt
+        assert "सुबह आठ बजे" in prompt  # numbers and times written as they are said
+    else:
+        assert "English spoken_text" in prompt and "Devanagari" not in prompt
+
+
+def _pcm_seconds(seconds: float) -> bytes:
+    return b"\x00\x00" * int(24000 * seconds)
+
+
+def _speech_response(seconds: float) -> httpx.Response:
+    audio = base64.b64encode(_pcm_seconds(seconds)).decode("ascii")
+    return httpx.Response(200, json={"steps": [{"type": "model_output", "content": [{"type": "audio", "data": audio}]}]})
+
+
+def test_gemini_speech_uses_natural_voice_and_returns_wav(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
+    monkeypatch.setattr("app.services.providers.TTS_CACHE_DIR", tmp_path)
+    monkeypatch.setattr("app.services.providers._tts_exhausted", {})
+    mock = mock_provider_client(monkeypatch, _speech_response(1.5))
 
     result = asyncio.run(speech("नमस्ते", "hi"))
 
-    assert result["audio_base64"] == audio
-    assert result["provider"] == "gemini"
+    audio = base64.b64decode(result["audio_base64"])
+    assert audio[:4] == b"RIFF" and result["provider"] == "gemini"
     assert mock.url == "https://generativelanguage.googleapis.com/v1beta/interactions"
     assert mock.kwargs["headers"]["x-goog-api-key"] == "test-key"
-    assert mock.kwargs["json"]["model"] == "gemini-3.8-flash-lite-tts"
-    assert mock.kwargs["json"]["response_format"] == {"type": "audio"}
+    body = mock.kwargs["json"]
+    assert body["model"] == "gemini-3.8-flash-tts"
+    assert body["generation_config"]["speech_config"] == [{"voice": "Aoede"}]
+    # the style rides as a separate tag, never inside the spoken words
+    part = body["input"][0]["content"][0]
+    assert part["text"] == "नमस्ते" and "granddaughter" in part["annotations"][0]["style"]
+
+
+def test_speech_rotates_models_on_quota_and_caches(monkeypatch, tmp_path):
+    from app.services import providers
+    monkeypatch.setattr(providers.settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(providers, "TTS_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(providers, "_tts_exhausted", {})
+    calls = []
+
+    class Quota(MockAsyncClient):
+        async def post(self, url, **kwargs):
+            model = kwargs["json"]["model"]
+            calls.append(model)
+            self.response = httpx.Response(429, json={}) if model == "gemini-3.8-flash-tts" else _speech_response(2)
+            return await super().post(url, **kwargs)
+
+    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **_: Quota(None))
+    first = asyncio.run(speech("दवा सुबह लेनी है", "hi"))
+    assert calls == ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+    assert first["provider"] == "gemini" and first["cached"] is False
+
+    calls.clear()
+    asyncio.run(speech("कल डॉक्टर के पास जाना है", "hi"))
+    assert calls == ["gemini-3.8-flash-lite-tts"]  # exhausted model skipped until its quota resets
+
+    calls.clear()
+    again = asyncio.run(speech("दवा सुबह लेनी है", "hi"))
+    assert calls == [] and again["cached"] is True and again["audio_base64"] == first["audio_base64"]
+
+
+def test_quota_wait_follows_googles_retry_hint():
+    from app.services.providers import _next_quota_reset, _retry_after
+
+    per_minute = httpx.Response(429, json={"error": {"details": [
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "21s"}]}})
+    daily = httpx.Response(429, json={"error": {"message": "limit: 10 requests per day. Please retry in 2h15m59s or upgrade"}})
+    no_hint = httpx.Response(429, json={})
+
+    assert _retry_after(per_minute) == 21
+    assert _retry_after(daily) == 2 * 3600 + 15 * 60 + 59
+    assert _retry_after(no_hint, now=1_000) == _next_quota_reset(1_000) - 1_000
+
+
+def test_speech_rejects_audio_that_read_its_instructions_aloud(monkeypatch, tmp_path):
+    from app.services import providers
+    monkeypatch.setattr(providers.settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(providers, "TTS_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(providers, "_tts_exhausted", {})
+    takes = []
+
+    class Chatty(MockAsyncClient):
+        async def post(self, url, **kwargs):
+            takes.append(kwargs["json"]["model"])
+            self.response = _speech_response(30 if len(takes) == 1 else 1.2)  # first take far too long
+            return await super().post(url, **kwargs)
+
+    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **_: Chatty(None))
+    result = asyncio.run(speech("हाँ", "hi"))
+    assert takes == ["gemini-3.8-flash-tts", "gemini-3.8-flash-tts"]
+    assert 1.1 < providers._wav_seconds(base64.b64decode(result["audio_base64"])) < 1.3
+
+
+def test_speech_model_without_style_support_gets_plain_words(monkeypatch, tmp_path):
+    from app.services import providers
+    monkeypatch.setattr(providers.settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(providers, "TTS_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(providers, "_tts_exhausted", {})
+    monkeypatch.setattr(providers, "_TTS_NO_STYLE", set())
+    monkeypatch.setattr(providers, "GEMINI_TTS_MODELS", ["gemini-2.5-flash-preview-tts"])
+    sent = []
+
+    class Old(MockAsyncClient):
+        async def post(self, url, **kwargs):
+            sent.append((url, kwargs["json"]))
+            if url.endswith("/interactions"):
+                self.response = httpx.Response(400, text='{"error":{"message":"Speech annotations are not supported"}}')
+            else:
+                pcm = base64.b64encode(_pcm_seconds(1)).decode()
+                self.response = httpx.Response(200, json={"candidates": [{"content": {"parts": [
+                    {"inlineData": {"mimeType": "audio/L16;rate=24000", "data": pcm}}]}}]})
+            return await super().post(url, **kwargs)
+
+    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **_: Old(None))
+    result = asyncio.run(speech("हाँ", "hi"))
+    assert base64.b64decode(result["audio_base64"])[:4] == b"RIFF"
+    plain_url, plain_body = sent[-1]
+    assert plain_url.endswith("/models/gemini-2.5-flash-preview-tts:generateContent")
+    assert plain_body["contents"] == [{"parts": [{"text": "हाँ"}]}]  # only the words, no style text
+
+
+def test_speech_out_of_quota_everywhere_is_a_friendly_429(monkeypatch, tmp_path):
+    from app.services import providers
+    monkeypatch.setattr(providers.settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(providers, "TTS_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(providers, "_tts_exhausted", {})
+    mock_provider_client(monkeypatch, httpx.Response(429, json={}))
+    import pytest
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(speech("नमस्ते", "hi"))
+    assert err.value.status_code == 429
+
+
+def test_same_line_requested_twice_at_once_is_generated_once(monkeypatch, tmp_path):
+    from app.services import providers
+    monkeypatch.setattr(providers.settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(providers, "TTS_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(providers, "_tts_exhausted", {})
+    calls = []
+
+    class Slow(MockAsyncClient):
+        async def post(self, url, **kwargs):
+            calls.append(kwargs["json"]["input"][0]["content"][0]["text"])
+            await asyncio.sleep(0.01)
+            self.response = _speech_response(1)
+            return await super().post(url, **kwargs)
+
+    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **_: Slow(None))
+
+    async def both():
+        return await asyncio.gather(speech("Kal subah", "hi"), speech("Kal subah", "hi"))
+
+    first, second = asyncio.run(both())
+    assert calls == ["Kal subah"]
+    assert first["audio_base64"] == second["audio_base64"]
 
 
 def test_configured_provider_failure_is_not_replaced_with_sample(monkeypatch):
@@ -252,47 +396,6 @@ def test_gemini_speech_failure_returns_error_instead_of_browser_sample(monkeypat
         asyncio.run(speech("Hello", "en"))
 
     assert error.value.status_code == 502
-
-
-def test_gemini_speech_reuses_audio_for_repeated_text(monkeypatch):
-    from app.services import providers
-
-    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
-    monkeypatch.setattr(providers, "_speech_cache", providers.OrderedDict())
-    audio = base64.b64encode(b"RIFF-test-audio").decode("ascii")
-    calls = []
-
-    class CountingClient(MockAsyncClient):
-        async def post(self, url, **kwargs):
-            calls.append(kwargs["json"]["input"][0]["content"][0]["text"])
-            await asyncio.sleep(0)
-            return await super().post(url, **kwargs)
-
-    mock = CountingClient(
-        httpx.Response(200, json={"steps": [{"content": [{"type": "audio", "data": audio}]}]})
-    )
-    monkeypatch.setattr("app.services.providers.httpx.AsyncClient", lambda **_: mock)
-
-    async def run():
-        together = await asyncio.gather(speech("Kal subah", "hi"), speech("Kal subah", "hi"))
-        later = await speech("Kal subah", "hi")
-        other_language = await speech("Kal subah", "en")
-        return together, later, other_language
-
-    together, later, other_language = asyncio.run(run())
-
-    assert calls == ["Kal subah", "Kal subah"]  # once for hi (shared), once for en
-    assert all(r["audio_base64"] == audio for r in [*together, later, other_language])
-
-
-def test_gemini_speech_rate_limit_is_reported_as_429(monkeypatch):
-    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
-    mock_provider_client(monkeypatch, httpx.Response(429, json={"error": {"code": "too_many_requests"}}))
-
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(speech("Rate limited", "en"))
-
-    assert error.value.status_code == 429
 
 
 def test_seventy_seconds_are_split_without_dropping_time():

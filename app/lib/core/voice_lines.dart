@@ -16,10 +16,10 @@ class VoiceLines {
   // ---- preview headline ----
   String previewHeadline(int actions, int toConfirm) {
     if (hi) {
-      final a = 'आपके $actions काम हैं';
+      final a = 'मैंने आपके $actions काम लिख लिए हैं';
       return toConfirm == 0
-          ? '$a। सब साफ़ है।'
-          : '$a, $toConfirm ${toConfirm == 1 ? 'बात' : 'बातें'} कन्फ़र्म करनी हैं।';
+          ? '$a। सब कुछ साफ़ है।'
+          : '$a। बस $toConfirm ${toConfirm == 1 ? 'बात आपसे पक्की करनी है' : 'बातें आपसे पक्की करनी हैं'}।';
     }
     final a = 'You have $actions ${actions == 1 ? 'task' : 'tasks'}';
     return toConfirm == 0 ? '$a. Everything is clear.' : '$a. $toConfirm to confirm.';
@@ -27,17 +27,20 @@ class VoiceLines {
 
   // ---- asking again ----
   String didNotCatch(String question) =>
-      hi ? 'मुझे समझ नहीं आया, फिर से बोलिए। $question' : 'I didn’t catch that. Please say it again. $question';
+      hi ? 'माफ़ कीजिए, मैं ठीक से सुन नहीं पाई। एक बार फिर बोलिए। $question' : 'I didn’t catch that. Please say it again. $question';
 
   // ---- teach-back ----
   String teachBackIntro(int n) => hi
-      ? 'मैं $n ${n == 1 ? 'काम' : 'काम'} पढ़ती हूँ। हर एक के बाद हाँ या नहीं बोलिए।'
+      ? (n == 1
+          ? 'मैं आपका काम पढ़ती हूँ। सुनकर हाँ या नहीं बोलिए।'
+          : 'मैं $n काम एक-एक करके पढ़ती हूँ। हर काम पर हाँ या नहीं बोलिए।')
       : 'I’ll read back $n ${n == 1 ? 'task' : 'tasks'}. Say yes or no after each.';
-  String teachBackItem(int i, String text) => hi ? '$i. $text। क्या यह सही है?' : '$i. $text. Is this right?';
-  String teachBackWhatChange() => hi ? 'ठीक है। क्या बदलना है?' : 'Okay. What should it say?';
-  String teachBackUpdated(String text) => hi ? 'बदल दिया: $text' : 'Updated: $text';
-  String teachBackDone() => hi ? 'धन्यवाद। सब सेव कर रही हूँ।' : 'Thank you. Saving it now.';
-  String teachBackYesNo() => hi ? 'कृपया हाँ या नहीं बोलिए।' : 'Please say yes or no.';
+  String teachBackItem(int i, String text) =>
+      hi ? '${_hiOrdinal(i)} काम: $text। क्या यह सही है?' : '$i. $text. Is this right?';
+  String teachBackWhatChange() => hi ? 'ठीक है। बताइए, इसमें क्या बदलना है?' : 'Okay. What should it say?';
+  String teachBackUpdated(String text) => hi ? 'ठीक है, अब ऐसे लिख दिया है: $text' : 'Updated: $text';
+  String teachBackDone() => hi ? 'बहुत अच्छा। मैं सब कुछ सेव कर रही हूँ।' : 'Thank you. Saving it now.';
+  String teachBackYesNo() => hi ? 'बस हाँ या नहीं बोल दीजिए।' : 'Please say yes or no.';
 
   // ---- read my day ----
   String readMyDay({
@@ -51,18 +54,20 @@ class VoiceLines {
       return hi ? 'आज और कल के लिए कोई काम नहीं है।' : 'Nothing is planned for today or tomorrow.';
     }
     if (hi) {
-      parts.add(today.isEmpty ? 'आज कोई काम नहीं है।' : 'आज ${today.length} काम हैं।');
+      parts.add(today.isEmpty ? 'आज कोई काम नहीं है।' : 'आज आपके ${_kaam(today.length)}।');
       for (final (i, t) in today.indexed) {
-        parts.add('${i + 1}. $t।');
+        parts.add(today.length == 1 ? '$t।' : '${_hiOrdinal(i + 1)}, $t।');
       }
-      if (overdue > 0) parts.add('$overdue काम की तारीख़ निकल चुकी है।');
+      if (overdue > 0) parts.add('$overdue ${overdue == 1 ? 'काम की' : 'कामों की'} तारीख़ निकल चुकी है।');
       if (tomorrow.isNotEmpty) {
-        parts.add('कल ${tomorrow.length} काम हैं।');
+        parts.add('और कल ${_kaam(tomorrow.length)}।');
         for (final t in tomorrow) {
           parts.add('$t।');
         }
       }
-      if (toConfirm > 0) parts.add('$toConfirm ${toConfirm == 1 ? 'बात' : 'बातें'} अभी कन्फ़र्म करनी हैं।');
+      if (toConfirm > 0) {
+        parts.add('$toConfirm ${toConfirm == 1 ? 'बात अभी पक्की करनी है' : 'बातें अभी पक्की करनी हैं'}।');
+      }
       return parts.join(' ');
     }
     parts.add(today.isEmpty ? 'Nothing for today.' : 'Today you have ${today.length} ${today.length == 1 ? 'task' : 'tasks'}.');
@@ -102,7 +107,13 @@ class VoiceLines {
   }
 
   String reminderNotUnderstood() =>
-      hi ? 'समय समझ नहीं आया। जैसे बोलिए: कल शाम छह बजे।' : 'I didn’t get the time. Try: tomorrow at 6 pm.';
+      hi ? 'समय ठीक से समझ नहीं आया। ऐसे बोलिए, जैसे: कल शाम छह बजे।' : 'I didn’t get the time. Try: tomorrow at 6 pm.';
+
+  static String _kaam(int n) => n == 1 ? 'एक काम है' : '$n काम हैं';
+
+  /// "पहला", "दूसरा"…: a voice reads these naturally, while "1." can come out as "one dot".
+  static String _hiOrdinal(int i) => const ['पहला', 'दूसरा', 'तीसरा', 'चौथा', 'पाँचवाँ', 'छठा', 'सातवाँ', 'आठवाँ', 'नौवाँ', 'दसवाँ']
+      .elementAtOrNull(i - 1) ?? '$i नंबर का';
 
   static String _hiMonth(int m) => const [
         'जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून',

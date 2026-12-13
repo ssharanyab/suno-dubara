@@ -3,6 +3,8 @@ import 'dart:js_interop';
 
 import 'package:web/web.dart' as web;
 
+import '../core/voice_pick.dart';
+
 web.HTMLAudioElement? _audio;
 Completer<void>? _playing; // released by stopAllPlayback so callers never hang
 
@@ -21,18 +23,22 @@ Future<List<web.SpeechSynthesisVoice>> _voices() async {
   return voices;
 }
 
+/// Picks the most natural-sounding built-in voice, used only when the Gemini voice is unavailable.
+/// Neural / online voices ("Google हिन्दी", "Microsoft Swara Online (Natural)", "Lekha (Enhanced)")
+/// sound far less robotic than the basic local ones.
 Future<web.SpeechSynthesisVoice?> _voiceFor(String lang) async {
   final voices = await _voices();
   final prefix = lang == 'hi' ? 'hi' : 'en';
   web.SpeechSynthesisVoice? best;
+  var bestScore = -1;
   for (final v in voices) {
-    final l = v.lang.toLowerCase();
-    if (!l.startsWith(prefix)) continue;
-    if (prefix == 'en' && l == 'en-in') return v;
-    if (prefix == 'hi' && l == 'hi-in') return v;
-    best ??= v;
+    final score = voiceScore(v.name, v.lang, v.localService, prefix);
+    if (score > bestScore) {
+      best = v;
+      bestScore = score;
+    }
   }
-  return best;
+  return bestScore < 0 ? null : best;
 }
 
 Future<bool> hasVoiceFor(String lang) async => (await _voiceFor(lang)) != null;
@@ -45,7 +51,8 @@ Future<void> speakWithBrowser(String text, String lang) async {
   final utterance = web.SpeechSynthesisUtterance(text)
     ..voice = voice
     ..lang = voice.lang
-    ..rate = 0.9;
+    ..rate = 0.95
+    ..pitch = 1.0;
   final done = Completer<void>();
   void finish() {
     if (!done.isCompleted) done.complete();

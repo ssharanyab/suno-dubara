@@ -25,3 +25,6 @@ venv/
 # Docker and OS
 .DS_Store
 Thumbs.db
+
+# Generated voice clips
+.tts_cache/

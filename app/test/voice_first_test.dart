@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:suno_dobara/core/voice_pick.dart';
 import 'package:suno_dobara/core/providers.dart';
 import 'package:suno_dobara/core/theme.dart';
 import 'package:suno_dobara/core/voice_lines.dart';
@@ -95,13 +96,17 @@ void main() {
 
   group('spoken lines', () {
     test('short, calm, in the reply language', () {
-      expect(const VoiceLines('hi').previewHeadline(3, 2), 'आपके 3 काम हैं, 2 बातें कन्फ़र्म करनी हैं।');
+      expect(const VoiceLines('hi').previewHeadline(3, 2), 'मैंने आपके 3 काम लिख लिए हैं। बस 2 बातें आपसे पक्की करनी हैं।');
+      expect(const VoiceLines('hi').teachBackItem(2, 'रात को एक गोली'), 'दूसरा काम: रात को एक गोली। क्या यह सही है?');
+      expect(const VoiceLines('hi').teachBackItem(12, 'टेस्ट'), startsWith('12 नंबर का काम'));
       expect(const VoiceLines('en').previewHeadline(1, 0), 'You have 1 task. Everything is clear.');
-      expect(const VoiceLines('hi').didNotCatch('?'), startsWith('मुझे समझ नहीं आया'));
+      expect(const VoiceLines('hi').didNotCatch('?'), startsWith('माफ़ कीजिए'));
       for (final line in [
         const VoiceLines('en').teachBackIntro(3),
         const VoiceLines('en').teachBackWhatChange(),
         const VoiceLines('hi').teachBackDone(),
+        const VoiceLines('hi').teachBackIntro(3),
+        const VoiceLines('hi').teachBackIntro(1),
       ]) {
         expect(line.split(' ').length, lessThan(15), reason: line);
       }
@@ -136,7 +141,8 @@ void main() {
       expect(brief.spoken('en'),
           'Today you have 2 tasks. 1. Pay electricity bill. 2. Blood test. 1 task is overdue. '
           'Tomorrow, 1 task. Collect report. 1 thing still needs confirming.');
-      expect(brief.spoken('hi'), startsWith('आज 2 काम हैं।'));
+      expect(brief.spoken('hi'), 'आज आपके 2 काम हैं। पहला, Pay electricity bill। दूसरा, Blood test। '
+          '1 काम की तारीख़ निकल चुकी है। और कल एक काम है। Collect report। 1 बात अभी पक्की करनी है।');
       expect(DayBrief(const [], now: now).spoken('en'), 'Nothing is planned for today or tomorrow.');
     });
   });
@@ -220,5 +226,17 @@ void main() {
     await speech.speak('Question three', 'hi');
     expect(api.calls.last, 'Question three');
     expect(speech.speaking.value, isFalse);
+  });
+
+  test('the most natural built-in voice wins when Gemini is unavailable', () {
+    final local = voiceScore('Lekha', 'hi-IN', true, 'hi');
+    final enhanced = voiceScore('Lekha (Enhanced)', 'hi-IN', true, 'hi');
+    final google = voiceScore('Google हिन्दी', 'hi-IN', false, 'hi');
+    final edge = voiceScore('Microsoft Swara Online (Natural) - Hindi (India)', 'hi-IN', false, 'hi');
+    expect(enhanced, greaterThan(local));
+    expect(google, greaterThan(local));
+    expect(edge, greaterThan(local));
+    expect(voiceScore('Samantha', 'en-US', true, 'hi'), -1);
+    expect(voiceScore('Rishi', 'en-IN', true, 'en'), greaterThan(voiceScore('Samantha', 'en-US', true, 'en')));
   });
 }
