@@ -340,10 +340,31 @@ def apply_deterministic(extraction: Extraction, transcript: str, language: str |
             unique.append(q)
     questions = unique
     questions.sort(key=lambda q: rank.get(q.item_id, (RISK["other"], 1)))
+    # Ask aloud only what blocks a reminder (which day, what time); at most two. Every other gap
+    # goes to the "ask the doctor / check later" list, so nothing is lost and nothing is guessed.
+    blocking = [q for q in questions if blocks_reminder(q)]
+    asked_aloud = blocking[:MAX_SPOKEN_QUESTIONS]
+    later = [q for q in questions if q not in asked_aloud]
     # Emergency words show the 112 banner whatever the model decided.
     emergency = extraction.emergency or bool(EMERGENCY.search(transcript))
-    return extraction.model_copy(update={"items": items, "questions": questions[:MAX_QUESTIONS],
-                                         "emergency": emergency})
+    return extraction.model_copy(update={"items": items, "questions": asked_aloud,
+                                         "ask_later": later[:MAX_LATER], "emergency": emergency})
+
+
+MAX_SPOKEN_QUESTIONS = 2
+MAX_LATER = 10
+_WHEN_SLOTS = {"date", "deadline", "pickup", "time", "timing"}
+_WHEN_WORDS = re.compile(
+    r"\b(when|which day|what day|which date|what date|what time|which time|date|day|time|o'clock|morning|"
+    r"evening|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|yesterday|kab|"
+    r"kis din|tarikh|baje)\b|कब|किस दिन|तारीख़|तारीख|बजे|समय", re.IGNORECASE)
+
+
+def blocks_reminder(question: ClarifyingQuestion) -> bool:
+    """A question is asked aloud only when its answer is needed to set the reminder: which day or what time."""
+    if question.slot:
+        return question.slot in _WHEN_SLOTS
+    return bool(_WHEN_WORDS.search(question.prompt))
 
 
 # ---------------- limited mode: rule-based extraction ----------------

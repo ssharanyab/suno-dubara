@@ -164,4 +164,13 @@ void main() {
     expect(Extraction.fromJson(e.toJson()).limitedMode, isTrue);
     expect(Extraction.fromJson({'context': 'c', 'emergency': false, 'items': []}).limitedMode, isFalse);
   });
+
+  test('ask-later gaps are read and kept with the saved extraction', () {
+    final e = Extraction.fromJson({
+      'context': 'c', 'emergency': false, 'items': [],
+      'ask_later': [{'item_id': 'm', 'prompt': 'What is the name of this medicine?', 'source_phrase': 'goli leni hai'}],
+    });
+    expect(e.askLater.single.prompt, 'What is the name of this medicine?');
+    expect(Extraction.fromJson(e.toJson()).askLater.single.sourcePhrase, 'goli leni hai');
+  });
 }

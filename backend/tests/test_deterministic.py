@@ -93,11 +93,12 @@ def test_model_item_missing_medicine_name_gets_risk_first_question():
     assert by_id["m"].status == ItemStatus.missing  # no name: it cannot be "clear"
     assert by_id["s"].status == ItemStatus.missing  # no date for the PTM
     assert by_id["g"].amount == "₹900" and by_id["g"].status == ItemStatus.clear
-    assert [q.item_id for q in result.questions] == ["m", "s"]  # medicine first, then school
-    q = result.questions[0]
-    assert q.slot == "medicine_name" and q.spoken_prompt == "इस दवा का नाम क्या है?"
+    # Only the missing date blocks a reminder, so only it is asked aloud; the medicine name goes to
+    # the ask-the-doctor list.
+    assert [q.item_id for q in result.questions] == ["s"] and result.questions[0].slot == "date"
+    q = result.ask_later[0]
+    assert q.item_id == "m" and q.slot == "medicine_name" and q.spoken_prompt == "इस दवा का नाम क्या है?"
     assert q.source_phrase == "Subah tablet khane ke baad leni hai"
-    assert result.questions[1].slot == "date"
 
 
 def test_model_question_is_kept_and_capped_at_five():
@@ -105,7 +106,8 @@ def test_model_question_is_kept_and_capped_at_five():
     items = [ActionItem(id=f"t{n}", category="medicine", status=ItemStatus.unclear, source_phrase=f"Tablet {n} lena",
                         display_text="Take a tablet", spoken_text="Take a tablet") for n in range(1, 8)]
     result = apply_deterministic(Extraction(context="", emergency=False, items=items), transcript, "en", SUN)
-    assert len(result.questions) == 5
+    assert result.questions == []  # no tablet lacks a day or time
+    assert len(result.ask_later) == 7 and all(q.slot == "medicine_name" for q in result.ask_later)
 
 
 def test_detect_category():
@@ -187,7 +189,7 @@ def test_second_model_answers_when_main_model_is_rate_limited(monkeypatch):
     body = client.post("/api/extract", json={"transcript": SAMPLE_TRANSCRIPT}).json()
     assert calls == ["gemini-3.1-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
     assert body["limited_mode"] is False and body["sample_mode"] is False
-    assert any(q["slot"] == "medicine_name" or q["item_id"] == "morning-tablet" for q in body["questions"])
+    assert any(q["slot"] == "medicine_name" or q["item_id"] == "morning-tablet" for q in body["questions"] + body["ask_later"])
 
 
 def test_noise_markers_are_removed_from_transcripts():
@@ -210,8 +212,9 @@ def test_one_sentence_with_several_model_tasks_keeps_values_on_the_right_task():
     by_id = {i.id: i for i in r.items}
     assert by_id["cost"].status == ItemStatus.conflicting
     assert by_id["ready"].status != ItemStatus.conflicting and by_id["ready"].amount is None
-    assert [q.item_id for q in r.questions].count("cost") == 1
-    assert len([q for q in r.questions if q.prompt.startswith("You mentioned two amounts")]) == 1
+    allq = r.questions + r.ask_later
+    assert [q.item_id for q in allq].count("cost") == 1
+    assert len([q for q in allq if q.prompt.startswith("You mentioned two amounts")]) == 1
 
     kyc = "Bank wale ne kaha KYC ke liye PAN card aur do photo 15 tarikh tak jama karna hai, fees dhai sau rupaye."
     kphrase = "KYC ke liye PAN card aur do photo 15 tarikh tak jama karna hai, fees dhai sau rupaye"
@@ -279,7 +282,7 @@ def test_model_conflict_does_not_keep_one_of_the_choices():
     out = apply_deterministic(Extraction(context="c", emergency=False, items=[item], questions=[q]),
                               transcript, "hi", SUN)
     assert out.items[0].amount is None and out.items[0].status == ItemStatus.conflicting
-    assert out.questions[0].choices == ["2500", "3000"]
+    assert out.questions == [] and out.ask_later[0].choices == ["2500", "3000"]
 
 
 def test_emergency_words_set_the_banner_even_if_the_model_missed_them():
@@ -287,3 +290,16 @@ def test_emergency_words_set_the_banner_even_if_the_model_missed_them():
     base = Extraction(context="c", emergency=False, items=[], questions=[])
     assert apply_deterministic(base, transcript, "hi", SUN).emergency is True
     assert apply_deterministic(base, "Kal blood test karana hai.", "hi", SUN).emergency is False
+
+
+def test_only_day_and_time_questions_are_asked_aloud_at_most_two():
+    transcript = "Kal subah Dolo leni hai. BP ki goli leni hai. Sugar test karana hai. Bank jaana hai. Bill bharna hai."
+    phrases = ["Kal subah Dolo leni hai", "BP ki goli leni hai", "Sugar test karana hai", "Bank jaana hai", "Bill bharna hai"]
+    items = [ActionItem(id=f"i{n}", category="other", status=ItemStatus.unclear, source_phrase=p,
+                        display_text=p, spoken_text=p) for n, p in enumerate(phrases)]
+    r = apply_deterministic(Extraction(context="c", emergency=False, items=items), transcript, "hi", SUN)
+    assert len(r.questions) <= 2
+    assert all(q.slot in {"date", "deadline", "pickup", "time", "timing"} for q in r.questions)
+    assert {q.slot for q in r.ask_later} & {"medicine_name", "food", "dose"}
+    asked = {(q.item_id, q.prompt) for q in r.questions}
+    assert not asked & {(q.item_id, q.prompt) for q in r.ask_later}  # never both asked and listed

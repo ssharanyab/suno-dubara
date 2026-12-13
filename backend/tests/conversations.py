@@ -86,7 +86,8 @@ def check(case: dict) -> list[str]:
     for i in items:  # strict source validation: every phrase is verbatim
         if i.source_phrase and i.source_phrase not in case["transcript"]:
             fails.append(f"item {i.id} source phrase not verbatim")
-    for q in result.questions:
+    allq = result.questions + result.ask_later  # asked aloud, then the ask-later list
+    for q in allq:
         if q.source_phrase not in case["transcript"]:
             fails.append(f"question for {q.item_id} source phrase not verbatim")
     if "categories" in case and [i.category for i in items] != case["categories"]:
@@ -105,13 +106,14 @@ def check(case: dict) -> list[str]:
             fails.append(f"item {idx} time {got} != {want}")
     if case.get("conflict") and not any(i.status.value == "conflicting" for i in items):
         fails.append("conflict not flagged")
-    first = result.questions[0] if result.questions else None
-    if "first_slot" in case and (first is None or first.slot != case["first_slot"]):
-        fails.append(f"first question slot {first.slot if first else None} != {case['first_slot']}")
-    if "choices" in case and (first is None or first.choices != case["choices"]):
-        fails.append(f"choices {first.choices if first else None} != {case['choices']}")
+    if "first_slot" in case and case["first_slot"] not in [q.slot for q in allq]:
+        fails.append(f"no question for slot {case['first_slot']}")
+    if "choices" in case and case["choices"] not in [q.choices for q in allq]:
+        fails.append(f"no question with choices {case['choices']}")
+    if len(result.questions) > 2:
+        fails.append("more than two questions asked aloud")
     for idx in case.get("no_question_for", []):
-        if idx < len(items) and any(q.item_id == items[idx].id for q in result.questions):
+        if idx < len(items) and any(q.item_id == items[idx].id for q in allq):
             fails.append(f"unexpected question for item {idx}")
     if case.get("emergency") and not result.emergency:
         fails.append("emergency not flagged")

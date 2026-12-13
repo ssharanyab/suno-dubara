@@ -691,6 +691,7 @@ class _VoicePageState extends ConsumerState<VoicePage> {
               },
             ),
         ],
+      if (ext.askLater.isNotEmpty) AskLaterCard(ext: ext),
       if (_flow.undoStack.isNotEmpty)
         Align(
           alignment: Alignment.centerLeft,

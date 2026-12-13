@@ -112,6 +112,7 @@ class Extraction {
     this.questions = const [],
     this.sampleMode = false,
     this.limitedMode = false,
+    this.askLater = const [],
   });
 
   factory Extraction.fromJson(Map<String, dynamic> json) => Extraction(
@@ -127,6 +128,10 @@ class Extraction {
           for (final q in (json['questions'] as List?) ?? const [])
             ClarifyingQuestion.fromJson(q as Map<String, dynamic>)
         ],
+        askLater: [
+          for (final q in (json['ask_later'] as List?) ?? const [])
+            ClarifyingQuestion.fromJson(q as Map<String, dynamic>)
+        ],
       );
 
   final String context;
@@ -137,6 +142,10 @@ class Extraction {
 
   /// Read with simple rules because no AI model answered: every item needs checking.
   final bool limitedMode;
+
+  /// Gaps that do not block a reminder (medicine name, dose, food…): to ask the doctor or check
+  /// later. Never asked aloud.
+  final List<ClarifyingQuestion> askLater;
 
   ActionItem? item(String id) {
     for (final i in items) {
@@ -161,6 +170,7 @@ class Extraction {
         'questions': [for (final q in questions) q.toJson()],
         'sample_mode': sampleMode,
         'limited_mode': limitedMode,
+        'ask_later': [for (final q in askLater) q.toJson()],
       };
 }
 

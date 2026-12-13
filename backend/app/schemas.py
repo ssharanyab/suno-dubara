@@ -39,6 +39,9 @@ class Extraction(BaseModel):
     questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=50)
     sample_mode: bool = False
     limited_mode: bool = False  # read with simple rules because no AI model was available
+    # Gaps that do not block a reminder (medicine name, dose, food, documents, amount): listed for
+    # the person to ask the doctor or check later, not asked aloud.
+    ask_later: list[ClarifyingQuestion] = Field(default_factory=list, max_length=50)
 
 
 class ExtractRequest(BaseModel):

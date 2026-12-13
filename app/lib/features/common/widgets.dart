@@ -99,6 +99,42 @@ class SampleBanner extends StatelessWidget {
       background: AppColors.amberSoft);
 }
 
+/// Details that were not asked aloud because a reminder does not need them. Kept, never guessed.
+class AskLaterCard extends StatelessWidget {
+  const AskLaterCard({super.key, required this.ext});
+  final Extraction ext;
+
+  @override
+  Widget build(BuildContext context) {
+    final medical = ext.askLater.any((q) {
+      final c = ext.item(q.itemId)?.category.toLowerCase() ?? '';
+      return c.contains('medic') || c.contains('health') || c.contains('test');
+    });
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.l),
+      child: AppCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.medical_information_outlined, size: 20, color: AppColors.amber),
+            const SizedBox(width: Space.s),
+            Text(medical ? 'Ask the doctor' : 'Check later',
+                style: Theme.of(context).textTheme.titleMedium),
+          ]),
+          const SizedBox(height: Space.xs),
+          const Text('Not said in the conversation. Not needed for the reminder, so I didn’t guess.',
+              style: TextStyle(fontSize: 14, color: AppColors.secondary)),
+          for (final q in ext.askLater) ...[
+            const SizedBox(height: Space.s),
+            Text('• ${q.prompt}', style: const TextStyle(fontSize: 16)),
+            Text('  You said: “${q.sourcePhrase}”',
+                style: const TextStyle(fontSize: 14, color: AppColors.secondary, fontStyle: FontStyle.italic)),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
 /// Shown when the server read the words with simple rules because no AI model answered.
 class LimitedBanner extends StatelessWidget {
   const LimitedBanner({super.key});
