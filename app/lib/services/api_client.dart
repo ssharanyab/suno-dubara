@@ -21,6 +21,31 @@ class SpeechAudio {
 }
 
 /// A retryable failure with a message that is safe to show to the user.
+class AskAnswer {
+  const AskAnswer({
+    required this.found,
+    required this.answer,
+    required this.spokenAnswer,
+    required this.sources,
+    this.sampleMode = false,
+  });
+
+  final bool found;
+  final String answer;
+  final String spokenAnswer;
+
+  /// (conversation id, exact phrase) pairs the answer is based on.
+  final List<(int, String)> sources;
+  final bool sampleMode;
+}
+
+/// Result of reading a spoken reminder time: a local time, or what to ask next.
+class ReminderTime {
+  const ReminderTime({this.at, this.needs});
+  final DateTime? at;
+  final String? needs; // "time" or "period"
+}
+
 class ApiException implements Exception {
   const ApiException(this.message);
   final String message;
@@ -57,8 +82,11 @@ class ApiClient {
     );
   }
 
-  Future<Extraction> extract(String transcript) async =>
-      Extraction.fromJson(await _post('extract', {'transcript': transcript}));
+  Future<Extraction> extract(String transcript, {String? language}) async =>
+      Extraction.fromJson(await _post('extract', {
+        'transcript': transcript,
+        if (language != null) 'language': language,
+      }));
 
   Future<Extraction> answer({
     required String transcript,
@@ -90,6 +118,31 @@ class ApiClient {
       Extraction.fromJson(body['extraction'] as Map<String, dynamic>),
       Extraction.fromJson(body['undo'] as Map<String, dynamic>),
     );
+  }
+
+  /// Ask your memory: answered only from the records sent (they stay on this device otherwise).
+  Future<AskAnswer> ask({
+    required String question,
+    required String language,
+    required List<Map<String, dynamic>> records,
+  }) async {
+    final body = await _post('ask', {'question': question, 'language': language, 'records': records});
+    return AskAnswer(
+      found: body['found'] as bool? ?? false,
+      answer: body['answer'] as String? ?? '',
+      spokenAnswer: body['spoken_answer'] as String? ?? '',
+      sampleMode: body['sample_mode'] as bool? ?? false,
+      sources: [
+        for (final s in (body['sources'] as List?) ?? const [])
+          ((s as Map<String, dynamic>)['record_id'] as int, s['phrase'] as String),
+      ],
+    );
+  }
+
+  Future<ReminderTime> reminderTime(String text, String language) async {
+    final body = await _post('reminder-time', {'text': text, 'language': language});
+    final at = body['at'] as String?;
+    return ReminderTime(at: at == null ? null : DateTime.tryParse(at), needs: body['needs'] as String?);
   }
 
   /// Server speech, used only when the browser has no suitable voice.

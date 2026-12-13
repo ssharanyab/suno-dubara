@@ -7,6 +7,7 @@ import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../models/extraction.dart';
 import '../../services/voice_recorder.dart';
+import '../common/voice_orb.dart';
 import '../common/widgets.dart';
 import '../summary/summary_page.dart';
 import 'voice_flow.dart';
@@ -52,13 +53,25 @@ class _VoicePageState extends ConsumerState<VoicePage> {
               : null,
         ));
     });
+    _flow.addListener(_onFlow);
     WidgetsBinding.instance.addPostFrameCallback(
         (_) => _flow.start(sample: widget.sample, resumeId: widget.resumeId));
+  }
+
+  bool _saving = false;
+
+  /// Teach-back ends by saving, so the whole flow can be done by voice.
+  void _onFlow() {
+    if (_flow.teachFinished && !_saving) {
+      _saving = true;
+      _save();
+    }
   }
 
   @override
   void dispose() {
     _flashSub?.cancel();
+    _flow.removeListener(_onFlow);
     _flow.dispose();
     if (widget.recorder == null) _recorder.dispose();
     _typed.dispose();
@@ -68,6 +81,7 @@ class _VoicePageState extends ConsumerState<VoicePage> {
 
   Future<void> _close() async {
     final saved = _flow.stage == VoiceStage.preview ||
+        _flow.stage == VoiceStage.teachBack ||
         _flow.stage == VoiceStage.question ||
         _flow.stage == VoiceStage.nothingActionable ||
         _flow.stage == VoiceStage.error;
@@ -150,64 +164,135 @@ class _VoicePageState extends ConsumerState<VoicePage> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _close();
       },
-      child: Scaffold(
-        appBar: AppBar(
-          backgroundColor: AppColors.background,
-          leading: IconButton(
-            tooltip: 'Cancel',
-            iconSize: 30,
-            icon: const Icon(Icons.close),
-            onPressed: _close,
-          ),
-          centerTitle: true,
-          title: const Text('Remember a conversation',
-              style: TextStyle(fontSize: 21, fontWeight: FontWeight.w700)),
-        ),
-        body: SafeArea(
-          child: ListenableBuilder(
-            listenable: Listenable.merge([_flow, _recorder]),
-            builder: (context, _) => Center(
+      child: ListenableBuilder(
+        listenable: Listenable.merge([_flow, _recorder]),
+        builder: (context, _) {
+          final dark = _flow.stage == VoiceStage.recording;
+          final body = SafeArea(
+            child: Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
-                child: _body(context),
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: AnimatedSwitcher(
+                  duration: Motion.enter,
+                  switchInCurve: Motion.curve,
+                  child: KeyedSubtree(key: ValueKey(_flow.stage), child: _body(context)),
+                ),
               ),
             ),
-          ),
+          );
+          return Scaffold(
+            extendBodyBehindAppBar: true,
+            appBar: AppBar(
+              foregroundColor: dark ? Colors.white : AppColors.ink,
+              leading: Padding(
+                padding: const EdgeInsets.only(left: Space.s),
+                child: IconButton(
+                  tooltip: 'Close',
+                  style: IconButton.styleFrom(
+                      backgroundColor: dark ? Colors.white.withValues(alpha: 0.14) : Colors.white.withValues(alpha: 0.6)),
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: _close,
+                ),
+              ),
+              title: _progressDots(dark),
+            ),
+            body: dark ? MeshBackground(dark: true, child: body) : body,
+          );
+        },
+      ),
+    );
+  }
+
+  /// Small step dots: record, questions, check, save.
+  Widget _progressDots(bool dark) {
+    final step = switch (_flow.stage) {
+      VoiceStage.recording || VoiceStage.starting => 0,
+      VoiceStage.processing || VoiceStage.question => 1,
+      VoiceStage.preview || VoiceStage.teachBack => 2,
+      _ => -1,
+    };
+    if (step < 0) return const SizedBox.shrink();
+    final on = dark ? Colors.white : AppColors.tealBright;
+    final off = dark ? Colors.white24 : const Color(0x2E10201F);
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      for (var i = 0; i < 3; i++)
+        AnimatedContainer(
+          duration: Motion.quick,
+          margin: const EdgeInsets.symmetric(horizontal: 3),
+          width: i == step ? 26 : 10,
+          height: 10,
+          decoration: BoxDecoration(color: i <= step ? on : off, borderRadius: BorderRadius.circular(6)),
         ),
+    ]);
+  }
+
+  double get _level {
+    final l = _recorder.levels;
+    if (l.isEmpty) return 0;
+    final tail = l.sublist(l.length - 3);
+    return tail.reduce((a, b) => a + b) / tail.length;
+  }
+
+  /// The one voice control: tap to stop speech, to finish listening, or to start.
+  Widget _orb({required VoidCallback? onIdleTap, double size = 132}) {
+    final phase = _flow.phase;
+    return Center(
+      child: VoiceOrb(
+        phase: phase,
+        level: _level,
+        size: size,
+        onTap: switch (phase) {
+          VoicePhase.speaking => _flow.interrupt,
+          VoicePhase.listening => _recorder.finishNow,
+          VoicePhase.thinking => null,
+          VoicePhase.idle => onIdleTap,
+        },
       ),
     );
   }
 
   Widget _body(BuildContext context) {
     return switch (_flow.stage) {
-      VoiceStage.starting => _centered(context,
-          icon: Icons.mic_none, title: 'Getting the microphone ready…', spinner: true),
+      VoiceStage.starting => _centered(context, title: 'Getting the microphone ready'),
       VoiceStage.recording => _recording(context),
-      VoiceStage.processing =>
-        _centered(context, icon: Icons.hearing, title: _flow.message, spinner: true),
+      VoiceStage.processing => _centered(context, title: _flow.message.replaceAll('…', '')),
       VoiceStage.tryAgain => _tryAgain(context),
-      VoiceStage.permissionDenied => _typeInstead(context, denied: true),
+      VoiceStage.permissionDenied => _typeInstead(context),
       VoiceStage.error => _error(context),
       VoiceStage.nothingActionable => _nothing(context),
       VoiceStage.question => _question(context),
       VoiceStage.preview => _preview(context),
+      VoiceStage.teachBack => _teachBack(context),
     };
   }
 
-  Widget _centered(BuildContext context,
-      {required IconData icon, required String title, bool spinner = false, List<Widget> children = const []}) {
-    return ListView(padding: const EdgeInsets.all(24), children: [
-      const SizedBox(height: 48),
-      Icon(icon, size: 64, color: AppColors.teal),
-      const SizedBox(height: 20),
-      Text(title,
-          textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall),
-      if (spinner) ...[
-        const SizedBox(height: 28),
-        const Center(child: CircularProgressIndicator(strokeWidth: 5)),
-      ],
-      const SizedBox(height: 28),
+  Widget _list(List<Widget> children) => ListView(
+      padding: const EdgeInsets.fromLTRB(Space.l, Space.xxl + Space.xxl, Space.l, Space.xxxl), children: children);
+
+  Widget _centered(BuildContext context, {required String title, List<Widget> children = const []}) {
+    return _list([
+      const SizedBox(height: Space.xxl),
+      _orb(onIdleTap: null),
+      const SizedBox(height: Space.l),
+      Text(title, textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall),
+      const SizedBox(height: Space.xl),
       ...children,
+    ]);
+  }
+
+  Widget _message(BuildContext context,
+      {required IconData icon, required String title, String? body, List<Widget> actions = const []}) {
+    return _list([
+      const SizedBox(height: Space.xxl),
+      Center(child: IconBadge(icon: icon, size: 64)),
+      const SizedBox(height: Space.l),
+      Text(title, textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall),
+      if (body != null) ...[
+        const SizedBox(height: Space.s),
+        Text(body, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodyLarge),
+      ],
+      const SizedBox(height: Space.xl),
+      for (final a in actions) Padding(padding: const EdgeInsets.only(bottom: Space.m), child: a),
     ]);
   }
 
@@ -218,135 +303,126 @@ class _VoicePageState extends ConsumerState<VoicePage> {
     final secs = (t?.elapsed.inSeconds ?? 0);
     final countdown = t?.countdown;
     final status = _recorder.paused
-        ? 'Recording paused'
+        ? 'Paused · tap Resume to go on'
         : countdown != null
-            ? 'Finishing in $countdown… keep talking to continue'
+            ? 'Finishing in $countdown · keep talking to continue'
             : (t?.heardSpeech ?? false)
-                ? 'Listening…'
-                : 'Listening… start speaking';
-    return ListView(padding: const EdgeInsets.fromLTRB(24, 24, 24, 32), children: [
-      Text('Tell us what you remember',
-          textAlign: TextAlign.center, style: Theme.of(context).textTheme.displaySmall),
-      const SizedBox(height: 12),
-      Text(status,
+                ? 'Keep going, I’m listening'
+                : 'Start speaking when you’re ready';
+    const white = Colors.white;
+    return _list([
+      const SizedBox(height: Space.xl),
+      Text('Tell me what\nyou heard',
           textAlign: TextAlign.center,
-          style: TextStyle(
-              fontSize: 18,
-              color: countdown != null ? AppColors.teal : AppColors.muted,
-              fontWeight: countdown != null ? FontWeight.w700 : FontWeight.w500)),
-      const SizedBox(height: 36),
-      DotWaveform(levels: _recorder.levels, active: !_recorder.paused),
-      const SizedBox(height: 28),
-      Text('${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}',
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 56, fontWeight: FontWeight.w800, color: AppColors.ink)),
-      Text('Up to 2:00', textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
-      const SizedBox(height: 28),
-      Wrap(alignment: WrapAlignment.center, spacing: 16, runSpacing: 12, children: [
-        OutlinedButton.icon(
-          onPressed: _recorder.paused ? _recorder.resume : _recorder.pause,
-          icon: Icon(_recorder.paused ? Icons.play_arrow : Icons.pause),
-          label: Text(_recorder.paused ? 'Resume' : 'Pause'),
+          style: Theme.of(context).textTheme.displaySmall?.copyWith(color: white)),
+      const SizedBox(height: Space.s),
+      const Text('Hindi, Hinglish or English',
+          textAlign: TextAlign.center, style: TextStyle(fontSize: 16, color: Colors.white70)),
+      const SizedBox(height: Space.xl),
+      Center(
+        child: VoiceOrb(
+          phase: _recorder.paused ? VoicePhase.idle : VoicePhase.listening,
+          level: _level,
+          size: 170,
+          onDark: true,
+          onTap: _recorder.paused ? _recorder.resume : _recorder.finishNow,
         ),
-        FilledButton.icon(
-          onPressed: _recorder.finishNow,
-          icon: const Icon(Icons.check),
-          label: const Text('Done'),
+      ),
+      const SizedBox(height: Space.l),
+      Text(status, textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, color: white)),
+      const SizedBox(height: Space.xs),
+      Text('${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')} of 2:00',
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 16, color: Colors.white70, fontFeatures: [FontFeature.tabularFigures()])),
+      const SizedBox(height: Space.xl),
+      Row(children: [
+        Expanded(
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+                foregroundColor: white,
+                backgroundColor: Colors.white.withValues(alpha: 0.14),
+                side: const BorderSide(color: Colors.white30)),
+            onPressed: _recorder.paused ? _recorder.resume : _recorder.pause,
+            icon: Icon(_recorder.paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+            label: Text(_recorder.paused ? 'Resume' : 'Pause'),
+          ),
+        ),
+        const SizedBox(width: Space.m),
+        Expanded(
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: white, foregroundColor: AppColors.speakingDeep),
+            onPressed: _recorder.finishNow,
+            icon: const Icon(Icons.check_rounded),
+            label: const Text('Done'),
+          ),
         ),
       ]),
-      const SizedBox(height: 8),
+      const SizedBox(height: Space.s),
       Center(
-        child: TextButton.icon(
-            onPressed: _close, icon: const Icon(Icons.close), label: const Text('Cancel')),
+        child: TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            onPressed: _close,
+            child: const Text('Cancel')),
       ),
-      const SizedBox(height: 16),
-      TranscriptCard(transcript: _flow.transcript),
     ]);
   }
 
-  Widget _tryAgain(BuildContext context) => _centered(context,
+  Widget _tryAgain(BuildContext context) => _message(context,
           icon: Icons.hearing_disabled_outlined,
           title: _flow.message,
-          children: [
-            FilledButton.icon(
-                onPressed: _recordAgain,
-                icon: const Icon(Icons.mic),
-                label: const Text('Try again')),
-            const SizedBox(height: 12),
+          actions: [
+            FilledButton.icon(onPressed: _recordAgain, icon: const Icon(Icons.mic), label: const Text('Try again')),
             OutlinedButton.icon(
-                onPressed: _flow.showTyping,
-                icon: const Icon(Icons.keyboard_outlined),
-                label: const Text('Type instead')),
+                onPressed: _flow.showTyping, icon: const Icon(Icons.keyboard_outlined), label: const Text('Type instead')),
           ]);
 
-  Widget _error(BuildContext context) => _centered(context,
+  Widget _error(BuildContext context) => _message(context,
           icon: Icons.cloud_off_outlined,
           title: 'Something went wrong',
-          children: [
-            Text(_flow.message,
-                textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodyLarge),
-            const SizedBox(height: 24),
+          body: _flow.message,
+          actions: [
             if (_flow.retry != null)
-              FilledButton.icon(
-                  onPressed: _flow.retry, icon: const Icon(Icons.refresh), label: const Text('Try again')),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-                onPressed: _recordAgain, icon: const Icon(Icons.mic), label: const Text('Record again')),
-            if (_flow.transcript.isNotEmpty) ...[
-              const SizedBox(height: 20),
-              TranscriptCard(transcript: _flow.transcript, initiallyExpanded: true),
-            ],
+              FilledButton.icon(onPressed: _flow.retry, icon: const Icon(Icons.refresh), label: const Text('Try again')),
+            OutlinedButton.icon(onPressed: _recordAgain, icon: const Icon(Icons.mic), label: const Text('Record again')),
+            if (_flow.transcript.isNotEmpty) TranscriptCard(transcript: _flow.transcript, initiallyExpanded: true),
           ]);
 
-  Widget _typeInstead(BuildContext context, {required bool denied}) {
-    return ListView(padding: const EdgeInsets.all(24), children: [
-      const Icon(Icons.keyboard_outlined, size: 56, color: AppColors.teal),
-      const SizedBox(height: 12),
-      Text(denied && !_flow.recorder.active ? 'Type what you heard' : 'Type instead',
-          textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall),
-      const SizedBox(height: 8),
+  Widget _typeInstead(BuildContext context) {
+    return _list([
+      const SizedBox(height: Space.l),
+      Text('Type what you heard', style: Theme.of(context).textTheme.headlineSmall),
+      const SizedBox(height: Space.s),
       Text(
-        'If the microphone isn’t allowed, you can type here, or use Wispr Flow dictation to speak into this box. '
-        'To use the microphone, allow it in the browser’s address bar and tap “Try microphone again”.',
-        textAlign: TextAlign.center,
+        'Type here, or dictate into this box with Wispr Flow. To use the microphone, allow it in the '
+        'browser’s address bar, then tap “Try the microphone again”.',
         style: Theme.of(context).textTheme.bodyMedium,
       ),
-      const SizedBox(height: 20),
+      const SizedBox(height: Space.l),
       TextField(
         controller: _typed,
         minLines: 4,
         maxLines: 10,
         autofocus: true,
         style: const TextStyle(fontSize: 18, height: 1.5),
-        decoration: const InputDecoration(
-            hintText: 'e.g. Doctor said take the tablet after breakfast. Blood test next Monday.'),
+        decoration: const InputDecoration(hintText: 'Doctor said take the tablet after breakfast'),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: Space.l),
       FilledButton.icon(
-          onPressed: () => _flow.useTypedWords(_typed.text),
-          icon: const Icon(Icons.check),
-          label: const Text('Use these words')),
-      const SizedBox(height: 12),
+          onPressed: () => _flow.useTypedWords(_typed.text), icon: const Icon(Icons.check), label: const Text('Use these words')),
+      const SizedBox(height: Space.m),
       OutlinedButton.icon(
-          onPressed: _recordAgain, icon: const Icon(Icons.mic), label: const Text('Try microphone again')),
+          onPressed: _recordAgain, icon: const Icon(Icons.mic_none), label: const Text('Try the microphone again')),
     ]);
   }
 
-  Widget _nothing(BuildContext context) => _centered(context,
+  Widget _nothing(BuildContext context) => _message(context,
           icon: Icons.sticky_note_2_outlined,
           title: 'Nothing to act on was clear',
-          children: [
-            Text('You can keep it as a note, or record it again with more detail.',
-                textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodyLarge),
-            const SizedBox(height: 24),
+          body: 'Keep it as a note, or say it again with more detail.',
+          actions: [
             FilledButton.icon(
-                onPressed: () => _save(asNote: true),
-                icon: const Icon(Icons.save_outlined),
-                label: const Text('Save as Note')),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-                onPressed: _recordAgain, icon: const Icon(Icons.mic), label: const Text('Record Again')),
-            const SizedBox(height: 20),
+                onPressed: () => _save(asNote: true), icon: const Icon(Icons.save_outlined), label: const Text('Save as note')),
+            OutlinedButton.icon(onPressed: _recordAgain, icon: const Icon(Icons.mic), label: const Text('Record again')),
             TranscriptCard(
                 transcript: _flow.transcript,
                 originalTranscript: _flow.originalTranscript,
@@ -360,64 +436,67 @@ class _VoicePageState extends ConsumerState<VoicePage> {
     final q = _flow.currentQuestion;
     final item = _flow.currentItem;
     if (q == null || item == null) return const SizedBox.shrink();
-    final listening = _flow.micOpen && _recorder.active;
-    return ListView(padding: const EdgeInsets.fromLTRB(24, 8, 24, 32), children: [
+    final spokenDiffers = q.spoken != q.prompt;
+    return _list([
       if (_flow.extraction?.emergency ?? false) const EmergencyBanner(),
       if (_flow.sampleMode) const SampleBanner(),
       Text('Question ${_flow.questionNumber} of ${_flow.questionTotal}',
-          style: const TextStyle(fontSize: 16, color: AppColors.muted, fontWeight: FontWeight.w700)),
-      const SizedBox(height: 8),
-      Text(q.prompt, style: Theme.of(context).textTheme.headlineSmall),
-      YouSaid(q.sourcePhrase),
+          style: const TextStyle(fontSize: 15, color: AppColors.secondary, fontFeatures: [FontFeature.tabularFigures()])),
+      const SizedBox(height: Space.m),
+      Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        OrbAvatar(size: 44, phase: _flow.phase == VoicePhase.speaking ? VoicePhase.speaking : VoicePhase.idle),
+        const SizedBox(width: Space.s),
+        Expanded(
+          child: Bubble(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(spokenDiffers ? q.spoken : q.prompt,
+                  style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700, height: 1.3)),
+              if (spokenDiffers) ...[
+                const SizedBox(height: Space.xs),
+                Text(q.prompt, style: const TextStyle(fontSize: 16, color: AppColors.secondary)),
+              ],
+            ]),
+          ),
+        ),
+      ]),
+      const SizedBox(height: Space.l),
+      const Padding(
+        padding: EdgeInsets.only(left: 52, bottom: Space.xs),
+        child: Text('You said', style: TextStyle(fontSize: 14, color: AppColors.secondary)),
+      ),
+      Padding(
+        padding: const EdgeInsets.only(left: 52),
+        child: Align(alignment: Alignment.centerRight, child: Bubble(fromUser: true, child: Text('“${q.sourcePhrase}”'))),
+      ),
       if (item.isMedicine) const MedicineNotice(),
-      const SizedBox(height: 16),
-      if (q.choices.isNotEmpty)
-        Wrap(spacing: 10, runSpacing: 10, children: [
+      if (q.choices.isNotEmpty) ...[
+        const SizedBox(height: Space.l),
+        const Text('Say it, or tap', style: TextStyle(fontSize: 15, color: AppColors.secondary)),
+        const SizedBox(height: Space.s),
+        Wrap(spacing: Space.s, runSpacing: Space.s, children: [
           for (final c in q.choices)
             ActionChip(
               label: Text(c),
-              avatar: const Icon(Icons.radio_button_unchecked, size: 20),
               onPressed: _flow.busy ? null : () => _flow.submitAnswer(c, typed: true),
             ),
         ]),
-      const SizedBox(height: 16),
+      ],
+      const SizedBox(height: Space.l),
       AppCard(
-        child: Row(children: [
-          Icon(listening ? Icons.graphic_eq : Icons.mic_off_outlined,
-              color: listening ? AppColors.teal : AppColors.muted, size: 30),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              _flow.busy
-                  ? (_flow.questionNote ?? 'Working…')
-                  : listening
-                      ? 'Listening for your answer…'
-                      : (_flow.questionNote ?? 'Tap to answer by voice'),
-              style: const TextStyle(fontSize: 17),
-            ),
-          ),
-          if (_flow.busy)
-            const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3))
-          else if (listening)
-            TextButton(onPressed: _recorder.finishNow, child: const Text('Done'))
-          else
-            IconButton.filled(
-              tooltip: 'Answer by voice',
-              iconSize: 30,
-              onPressed: _flow.listenForAnswer,
-              icon: const Icon(Icons.mic),
-            ),
-        ]),
+        padding: const EdgeInsets.fromLTRB(Space.l, Space.xs, Space.l, Space.l),
+        child: _orb(onIdleTap: _flow.busy ? null : _flow.listenForAnswer, size: 96),
       ),
+      if (_flow.questionNote != null && !_flow.busy) ...[
+        const SizedBox(height: Space.s),
+        Text(_flow.questionNote!, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+      ],
       if (_flow.pendingAnswer != null && !_flow.busy)
         Padding(
-          padding: const EdgeInsets.only(top: 8),
+          padding: const EdgeInsets.only(top: Space.s),
           child: OutlinedButton.icon(
-              onPressed: _flow.retryPendingAnswer,
-              icon: const Icon(Icons.refresh),
-              label: const Text('Try that answer again')),
+              onPressed: _flow.retryPendingAnswer, icon: const Icon(Icons.refresh), label: const Text('Try that answer again')),
         ),
-      const SizedBox(height: 12),
+      const SizedBox(height: Space.l),
       TextField(
         controller: _answer,
         autofocus: _flow.typingOffered,
@@ -428,10 +507,11 @@ class _VoicePageState extends ConsumerState<VoicePage> {
           _answer.clear();
         },
         decoration: InputDecoration(
-          labelText: _flow.typingOffered ? 'Please type your answer' : 'Or type your answer',
+          hintText: _flow.typingOffered ? 'Please type your answer' : 'Or type your answer',
           suffixIcon: IconButton(
             tooltip: 'Send answer',
-            icon: const Icon(Icons.send),
+            icon: const Icon(Icons.arrow_upward_rounded),
+            style: IconButton.styleFrom(backgroundColor: AppColors.teal, foregroundColor: Colors.white),
             onPressed: () {
               _flow.submitAnswer(_answer.text, typed: true);
               _answer.clear();
@@ -439,24 +519,101 @@ class _VoicePageState extends ConsumerState<VoicePage> {
           ),
         ),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: Space.m),
       Row(children: [
-        Expanded(
-          child: OutlinedButton(
-              onPressed: _flow.busy ? null : _flow.dontKnow, child: const Text('I don’t know')),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: FilledButton(
-              onPressed: _flow.busy ? null : _flow.skipToSummary, child: const Text('Skip to Summary')),
-        ),
+        Expanded(child: OutlinedButton(onPressed: _flow.busy ? null : _flow.dontKnow, child: const Text('I don’t know'))),
+        const SizedBox(width: Space.m),
+        Expanded(child: OutlinedButton(onPressed: _flow.busy ? null : _flow.skipToSummary, child: const Text('Skip to summary'))),
       ]),
-      const SizedBox(height: 20),
+      const SizedBox(height: Space.l),
       TranscriptCard(
         transcript: _flow.transcript,
         originalTranscript: _flow.originalTranscript,
         onSubmitEdit: _flow.updateTranscript,
       ),
+    ]);
+  }
+
+  // ---------------- teach-back ----------------
+
+  Widget _teachBack(BuildContext context) {
+    final ext = _flow.extraction;
+    final item = _flow.teachItem;
+    if (ext == null) return const SizedBox.shrink();
+    final hi = _flow.lines.hi;
+    return _list([
+      Text(item == null ? 'All checked' : 'Checking together · ${_flow.teachIndex + 1} of ${ext.items.length}',
+          style: const TextStyle(fontSize: 15, color: AppColors.secondary, fontFeatures: [FontFeature.tabularFigures()])),
+      const SizedBox(height: Space.xs),
+      Text('Did I get this right?', style: Theme.of(context).textTheme.displaySmall?.copyWith(fontSize: 30)),
+      const SizedBox(height: Space.l),
+      if (item != null)
+        AppCard(
+          padding: const EdgeInsets.all(Space.xl),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              IconBadge(icon: categoryIcon(item.category), size: 52, background: AppColors.speakingSoft, color: AppColors.speaking),
+              const SizedBox(width: Space.m),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(item.displayText, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+                  if (friendlyWhenOf(item).isNotEmpty)
+                    Text(friendlyWhenOf(item), style: const TextStyle(fontSize: 17, color: AppColors.secondary)),
+                ]),
+              ),
+            ]),
+            if (item.sourcePhrase != null) YouSaid(item.sourcePhrase!),
+            const TrustLine(),
+          ]),
+        ),
+      if (item != null) ...[
+        const SizedBox(height: Space.l),
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          OrbAvatar(size: 40, phase: _flow.phase == VoicePhase.speaking ? VoicePhase.speaking : VoicePhase.idle),
+          const SizedBox(width: Space.s),
+          Flexible(
+            child: Bubble(child: Text(hi ? 'क्या यह सही है? हाँ या नहीं बोलिए।' : 'Is this right? Say yes or no.')),
+          ),
+        ]),
+      ],
+      const SizedBox(height: Space.l),
+      _orb(onIdleTap: item == null ? null : _flow.teachListenAgain, size: 84),
+      if (_flow.teachNote != null) ...[
+        const SizedBox(height: Space.s),
+        Text(_flow.teachNote!, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+      ],
+      const SizedBox(height: Space.l),
+      if (item != null)
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(64), textStyle: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                onPressed: _flow.teachBusy ? null : () => _flow.teachAnswer(false),
+                icon: const Icon(Icons.close_rounded),
+                label: const Text('No')),
+          ),
+          const SizedBox(width: Space.m),
+          Expanded(
+            child: FilledButton.icon(
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(64), textStyle: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                onPressed: _flow.teachBusy ? null : () => _flow.teachAnswer(true),
+                icon: const Icon(Icons.check_rounded),
+                label: const Text('Yes')),
+          ),
+        ]),
+      const SizedBox(height: Space.s),
+      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        if (item != null)
+          TextButton(
+            onPressed: () async {
+              final changes = await showEditSheet(context,
+                  displayText: item.displayText, date: item.date, time: item.time, amount: item.amount, clear: item.isClear);
+              if (changes != null) await _flow.correctFields(item, changes);
+            },
+            child: const Text('Edit'),
+          ),
+        TextButton(onPressed: _flow.stopTeachBack, child: const Text('Stop checking')),
+      ]),
     ]);
   }
 
@@ -468,23 +625,27 @@ class _VoicePageState extends ConsumerState<VoicePage> {
     final groups = <ActionGroup, List<ActionItem>>{};
     for (final item in ext.items) {
       groups
-          .putIfAbsent(
-              groupFor(category: item.category, status: item.status, amount: item.amount, date: item.date),
-              () => [])
+          .putIfAbsent(groupFor(category: item.category, status: item.status, amount: item.amount, date: item.date), () => [])
           .add(item);
     }
-    return ListView(padding: const EdgeInsets.fromLTRB(24, 8, 24, 32), children: [
+    return _list([
       if (ext.emergency) const EmergencyBanner(),
       if (ext.sampleMode) const SampleBanner(),
-      Text('Here’s what we understood', style: Theme.of(context).textTheme.headlineSmall),
-      const SizedBox(height: 8),
+      Text('Here’s what I understood', style: Theme.of(context).textTheme.headlineSmall),
+      const SizedBox(height: Space.s),
       Text(ext.context, style: Theme.of(context).textTheme.bodyLarge),
-      const SizedBox(height: 8),
-      Text(
-        '${ext.items.length} ${ext.items.length == 1 ? 'action' : 'actions'} · '
-        '${ext.unresolvedCount} to confirm',
-        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.teal),
-      ),
+      const SizedBox(height: Space.m),
+      Wrap(spacing: Space.s, runSpacing: Space.s, children: [
+        StatusPill('${ext.items.length} ${ext.items.length == 1 ? 'task' : 'tasks'}'),
+        if (ext.unresolvedCount > 0)
+          StatusPill('${ext.unresolvedCount} to confirm', color: AppColors.amber, background: AppColors.amberSoft),
+      ]),
+      const SizedBox(height: Space.l),
+      if (_flow.phase != VoicePhase.idle) _orb(onIdleTap: null, size: 72),
+      OutlinedButton.icon(
+          onPressed: _flow.startTeachBack,
+          icon: const Icon(Icons.record_voice_over_outlined),
+          label: const Text('Check it with me')),
       for (final g in ActionGroup.values)
         if (groups[g] != null) ...[
           SectionHeader(g.label, count: groups[g]!.length),
@@ -496,11 +657,7 @@ class _VoicePageState extends ConsumerState<VoicePage> {
               onVoiceCorrect: () => _flow.correctByVoice(item),
               onEdit: () async {
                 final changes = await showEditSheet(context,
-                    displayText: item.displayText,
-                    date: item.date,
-                    time: item.time,
-                    amount: item.amount,
-                    clear: item.isClear);
+                    displayText: item.displayText, date: item.date, time: item.time, amount: item.amount, clear: item.isClear);
                 if (changes != null) await _flow.correctFields(item, changes);
               },
             ),
@@ -508,17 +665,14 @@ class _VoicePageState extends ConsumerState<VoicePage> {
       if (_flow.undoStack.isNotEmpty)
         Align(
           alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-              onPressed: _flow.undo, icon: const Icon(Icons.undo), label: const Text('Undo last correction')),
+          child: TextButton.icon(onPressed: _flow.undo, icon: const Icon(Icons.undo), label: const Text('Undo last change')),
         ),
-      const SizedBox(height: 16),
+      const SizedBox(height: Space.m),
       TranscriptCard(transcript: _flow.transcript, originalTranscript: _flow.originalTranscript),
-      const SizedBox(height: 24),
-      FilledButton.icon(
-          onPressed: _save, icon: const Icon(Icons.check_circle_outline), label: const Text('Confirm & Save')),
-      const SizedBox(height: 12),
-      OutlinedButton.icon(
-          onPressed: _recordAgain, icon: const Icon(Icons.mic), label: const Text('Record again')),
+      const SizedBox(height: Space.xl),
+      FilledButton.icon(onPressed: _save, icon: const Icon(Icons.check), label: const Text('Confirm and save')),
+      const SizedBox(height: Space.s),
+      Center(child: TextButton(onPressed: _recordAgain, child: const Text('Record again'))),
     ]);
   }
 }

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:suno_dobara/core/theme.dart';
 import 'package:suno_dobara/features/voice/voice_flow.dart';
 import 'package:suno_dobara/models/extraction.dart';
 import 'package:suno_dobara/services/reminders.dart';
@@ -19,6 +20,7 @@ RecordingEnd? _feed(VadTracker t, double db, Duration length) {
 }
 
 void main() {
+  useWebFonts = false;
   group('voice activity rules', () {
     test('8 seconds of silence discards the recording', () {
       final t = VadTracker(VadRules.conversation);
@@ -68,6 +70,15 @@ void main() {
       final t = VadTracker(VadRules.conversation);
       expect(_feed(t, -38, const Duration(seconds: 8)), RecordingEnd.noSpeech);
     });
+  });
+
+  test('loudness from PCM samples', () {
+    expect(pcm16Dbfs(Uint8List(320)), -160);
+    final loud = ByteData(320);
+    for (var i = 0; i < 160; i++) {
+      loud.setInt16(i * 2, i.isEven ? 16384 : -16384, Endian.little);
+    }
+    expect(pcm16Dbfs(loud.buffer.asUint8List()), closeTo(-6.02, 0.1));
   });
 
   test('WAV header wraps 16 kHz mono PCM', () {
@@ -120,6 +131,8 @@ void main() {
     ActionGroup g(String c, ItemStatus s, {String? amount, String? date}) =>
         groupFor(category: c, status: s, amount: amount, date: date);
     expect(g('medicine', ItemStatus.unclear), ActionGroup.toConfirm);
+    expect(g('medication', ItemStatus.clear, amount: '1 tablet'), ActionGroup.toDo);
+    expect(amountLabel('medication'), 'Dose');
     expect(g('deadline', ItemStatus.clear, date: '2026-12-07'), ActionGroup.toDo);
     expect(g('money', ItemStatus.clear), ActionGroup.payments);
     expect(g('other', ItemStatus.clear, amount: '500'), ActionGroup.payments);

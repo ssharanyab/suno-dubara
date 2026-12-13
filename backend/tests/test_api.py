@@ -180,7 +180,7 @@ def test_gemini_speech_uses_free_tts_model_and_returns_audio(monkeypatch):
 def test_configured_provider_failure_is_not_replaced_with_sample(monkeypatch):
     monkeypatch.setattr("app.routes.api.settings.gemini_api_key", "test-key")
 
-    async def fail_extraction(_transcript):
+    async def fail_extraction(_transcript, _language=None):
         raise HTTPException(502, "Provider request failed.")
 
     monkeypatch.setattr("app.routes.api.extract", fail_extraction)

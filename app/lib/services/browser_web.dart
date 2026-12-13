@@ -4,6 +4,7 @@ import 'dart:js_interop';
 import 'package:web/web.dart' as web;
 
 web.HTMLAudioElement? _audio;
+Completer<void>? _playing; // released by stopAllPlayback so callers never hang
 
 Future<List<web.SpeechSynthesisVoice>> _voices() async {
   final synth = web.window.speechSynthesis;
@@ -65,6 +66,7 @@ Future<void> playAudio(String base64, String contentType) async {
   final audio = web.HTMLAudioElement()..src = 'data:$contentType;base64,$base64';
   _audio = audio;
   final done = Completer<void>();
+  _playing = done;
   void finish() {
     if (!done.isCompleted) done.complete();
   }
@@ -84,6 +86,9 @@ void stopAllPlayback() {
   web.window.speechSynthesis.cancel();
   _audio?.pause();
   _audio = null;
+  final playing = _playing;
+  _playing = null;
+  if (playing != null && !playing.isCompleted) playing.complete();
 }
 
 bool get pageHidden => web.document.hidden;

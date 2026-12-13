@@ -1,0 +1,188 @@
+import 'dart:typed_data';
+
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:suno_dobara/core/providers.dart';
+import 'package:suno_dobara/core/theme.dart';
+import 'package:suno_dobara/core/voice_lines.dart';
+import 'package:suno_dobara/data/app_database.dart';
+import 'package:suno_dobara/features/common/voice_orb.dart';
+import 'package:suno_dobara/features/home/day_brief.dart';
+import 'package:suno_dobara/features/voice/voice_flow.dart';
+import 'package:suno_dobara/models/extraction.dart';
+import 'package:suno_dobara/services/api_client.dart';
+import 'package:suno_dobara/services/speech_service.dart';
+import 'package:suno_dobara/services/voice_recorder.dart';
+
+class _Api extends ApiClient {
+  final answers = <String>[];
+
+  @override
+  Future<Extraction> extract(String transcript, {String? language}) async => const Extraction(
+        context: 'A doctor visit.',
+        emergency: false,
+        items: [
+          ActionItem(id: 'a', category: 'medical_test', status: ItemStatus.clear,
+              displayText: 'Blood test on Monday', spokenText: 'Blood test on Monday', date: '2099-01-05'),
+          ActionItem(id: 'b', category: 'payment', status: ItemStatus.clear,
+              displayText: 'Pay 500 rupees', spokenText: 'Pay 500 rupees', amount: '500'),
+        ],
+      );
+
+  @override
+  Future<Extraction> answer({
+    required String transcript,
+    required Extraction extraction,
+    required String itemId,
+    required String answer,
+  }) async {
+    answers.add('$itemId=$answer');
+    return extraction;
+  }
+
+  @override
+  Future<TranscriptionResult> transcribe(Uint8List wav) async => const TranscriptionResult('', 'en', false);
+}
+
+class _Recorder extends VoiceRecorder {
+  @override
+  Future<bool> requestPermission() async => true;
+  @override
+  Future<RecordingResult> record(VadRules rules) async => const RecordingResult(RecordingEnd.failed);
+  @override
+  Future<void> stop(RecordingEnd reason) async {}
+}
+
+ActionWithConversation _row(int id, String text, {String? date, String status = 'clear'}) {
+  final c = Conversation(
+      id: 1, createdAt: DateTime(2026, 12, 12), state: 'saved', originalTranscript: '', transcript: '',
+      language: 'hi', summary: '', emergency: false, sampleMode: false);
+  final a = SavedAction(
+      id: id, conversationId: 1, itemKey: '$id', category: 'other', status: status, displayText: text,
+      spokenText: text, actionDate: date, done: false, timeConfirmed: false, remindToAsk: false);
+  return ActionWithConversation(a, c);
+}
+
+void main() {
+  useWebFonts = false;
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+
+  group('yes / no by voice', () {
+    test('Hindi, Hinglish and English', () {
+      expect(classifyYesNo('haan ji, sahi hai'), YesNo.yes);
+      expect(classifyYesNo('हाँ'), YesNo.yes);
+      expect(classifyYesNo('Yes, that is right'), YesNo.yes);
+      expect(classifyYesNo('nahi, galat hai'), YesNo.no);
+      expect(classifyYesNo('नहीं'), YesNo.no);
+      expect(classifyYesNo('sahi nahi hai'), YesNo.no); // a "no" wins over "sahi"
+      expect(classifyYesNo('Crocin 500'), YesNo.unclear);
+    });
+  });
+
+  group('spoken lines', () {
+    test('short, calm, in the reply language', () {
+      expect(const VoiceLines('hi').previewHeadline(3, 2), 'आपके 3 काम हैं, 2 बातें कन्फ़र्म करनी हैं।');
+      expect(const VoiceLines('en').previewHeadline(1, 0), 'You have 1 task. Everything is clear.');
+      expect(const VoiceLines('hi').didNotCatch('?'), startsWith('मुझे समझ नहीं आया'));
+      for (final line in [
+        const VoiceLines('en').teachBackIntro(3),
+        const VoiceLines('en').teachBackWhatChange(),
+        const VoiceLines('hi').teachBackDone(),
+      ]) {
+        expect(line.split(' ').length, lessThan(15), reason: line);
+      }
+    });
+
+    test('reminder read-back says the day plainly', () {
+      final now = DateTime.now();
+      final tomorrow6pm = DateTime(now.year, now.month, now.day + 1, 18);
+      expect(const VoiceLines('hi').reminderConfirm(tomorrow6pm), 'कल शाम 6 बजे याद दिलाऊँगी। ठीक है?');
+      expect(const VoiceLines('en').reminderConfirm(tomorrow6pm), 'Tomorrow at 6:00 PM. Shall I remind you then?');
+    });
+  });
+
+  group('read my day', () {
+    final now = DateTime(2026, 12, 12, 9);
+    final brief = DayBrief([
+      _row(1, 'Pay electricity bill', date: '2026-12-10'),
+      _row(2, 'Blood test', date: '2026-12-12'),
+      _row(3, 'Collect report', date: '2026-12-13'),
+      _row(4, 'Bring PAN card', date: '2026-12-20'),
+      _row(5, 'Take the night tablet', status: 'unclear'),
+    ], now: now);
+
+    test('splits overdue, today, tomorrow, later and to confirm', () {
+      expect(brief.now.map((a) => a.action.displayText), ['Pay electricity bill', 'Blood test']);
+      expect(brief.tomorrow.single.action.displayText, 'Collect report');
+      expect(brief.later.single.action.displayText, 'Bring PAN card');
+      expect(brief.toConfirm.single.action.displayText, 'Take the night tablet');
+    });
+
+    test('one spoken briefing', () {
+      expect(brief.spoken('en'),
+          'Today you have 2 tasks. 1. Pay electricity bill. 2. Blood test. 1 task is overdue. '
+          'Tomorrow, 1 task. Collect report. 1 thing still needs confirming.');
+      expect(brief.spoken('hi'), startsWith('आज 2 काम हैं।'));
+      expect(DayBrief(const [], now: now).spoken('en'), 'Nothing is planned for today or tomorrow.');
+    });
+  });
+
+  group('teach-back', () {
+    late AppDatabase db;
+    late _Api api;
+    late VoiceFlow flow;
+    setUp(() {
+      db = AppDatabase(NativeDatabase.memory());
+      api = _Api();
+      flow = VoiceFlow(api: api, db: db, speech: SpeechService(api), recorder: _Recorder(),
+          prefs: () => const AppPrefs(voiceReplies: false));
+    });
+    tearDown(() async {
+      flow.dispose();
+      await db.close();
+    });
+
+    test('reads each action, yes moves on, the last yes finishes', () async {
+      await flow.useTypedWords('Blood test on Monday and pay 500 rupees');
+      expect(flow.stage, VoiceStage.preview);
+      await flow.startTeachBack();
+      expect(flow.stage, VoiceStage.teachBack);
+      expect(flow.teachItem!.id, 'a');
+      expect(flow.teachNote, isNotNull); // nothing heard: offers the buttons
+      await flow.teachAnswer(true);
+      expect(flow.teachItem!.id, 'b');
+      await flow.teachAnswer(true);
+      expect(flow.teachItem, isNull);
+      expect(flow.teachFinished, isTrue);
+    });
+
+    test('stopping returns to the preview', () async {
+      await flow.useTypedWords('Blood test on Monday');
+      await flow.startTeachBack();
+      await flow.stopTeachBack();
+      expect(flow.stage, VoiceStage.preview);
+      expect(flow.teachFinished, isFalse);
+    });
+
+    test('voice phase follows the work', () async {
+      expect(flow.phase, VoicePhase.idle);
+      flow.busy = true;
+      expect(flow.phase, VoicePhase.thinking);
+      flow.busy = false;
+      flow.speech.speaking.value = true;
+      expect(flow.phase, VoicePhase.speaking);
+      flow.speech.speaking.value = false;
+    });
+  });
+
+  test('questions speak their Hindi version when there is one', () {
+    final q = ClarifyingQuestion.fromJson({
+      'item_id': 'x', 'prompt': 'Which Monday?', 'source_phrase': 'next Monday',
+      'spoken_prompt': 'कौन सा सोमवार?'
+    });
+    expect(q.spoken, 'कौन सा सोमवार?');
+    expect(ClarifyingQuestion.fromJson({'item_id': 'x', 'prompt': 'When?', 'source_phrase': 'p'}).spoken, 'When?');
+  });
+
+}

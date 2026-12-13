@@ -101,7 +101,7 @@ class _FirstUseNoticeState extends ConsumerState<FirstUseNotice> {
                         'Demo only',
                         style: TextStyle(
                           fontSize: 22,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           color: AppColors.danger,
                         ),
                       ),

@@ -71,6 +71,7 @@ class ClarifyingQuestion {
     required this.prompt,
     required this.sourcePhrase,
     this.choices = const [],
+    this.spokenPrompt,
   });
 
   factory ClarifyingQuestion.fromJson(Map<String, dynamic> json) =>
@@ -81,6 +82,7 @@ class ClarifyingQuestion {
         choices: [
           for (final c in (json['choices'] as List?) ?? const []) c.toString()
         ],
+        spokenPrompt: json['spoken_prompt'] as String?,
       );
 
   final String itemId;
@@ -88,11 +90,17 @@ class ClarifyingQuestion {
   final String sourcePhrase;
   final List<String> choices;
 
+  /// The question in the reply language (Hindi in Devanagari), for speaking aloud.
+  final String? spokenPrompt;
+
+  String get spoken => (spokenPrompt?.trim().isNotEmpty ?? false) ? spokenPrompt! : prompt;
+
   Map<String, dynamic> toJson() => {
         'item_id': itemId,
         'prompt': prompt,
         'source_phrase': sourcePhrase,
         'choices': choices,
+        if (spokenPrompt != null) 'spoken_prompt': spokenPrompt,
       };
 }
 
@@ -155,9 +163,9 @@ enum ActionGroup { toConfirm, toDo, toBring, payments, notes }
 
 extension ActionGroupLabel on ActionGroup {
   String get label => switch (this) {
-        ActionGroup.toConfirm => 'To Confirm',
-        ActionGroup.toDo => 'To Do',
-        ActionGroup.toBring => 'To Bring',
+        ActionGroup.toConfirm => 'To confirm',
+        ActionGroup.toDo => 'To do',
+        ActionGroup.toBring => 'To bring',
         ActionGroup.payments => 'Payments',
         ActionGroup.notes => 'Notes',
       };
@@ -171,6 +179,8 @@ ActionGroup groupFor({
 }) {
   final c = category.toLowerCase();
   if (status != ItemStatus.clear) return ActionGroup.toConfirm;
+  // A medicine's "amount" is a dose ("1 tablet"), not money.
+  if (c.contains('medic')) return ActionGroup.toDo;
   if (amount != null ||
       c.contains('money') ||
       c.contains('pay') ||
@@ -193,7 +203,11 @@ ActionGroup groupFor({
 
 String statusLabel(ItemStatus status) => switch (status) {
       ItemStatus.clear => 'Clear',
-      ItemStatus.unclear => 'Needs checking',
-      ItemStatus.missing => 'Missing detail',
-      ItemStatus.conflicting => 'Conflicting',
+      ItemStatus.unclear => 'To confirm',
+      ItemStatus.missing => 'Detail missing',
+      ItemStatus.conflicting => 'Conflicting details',
     };
+
+/// Medicines show their amount as a dose; everything else as an amount of money or items.
+String amountLabel(String category) =>
+    category.toLowerCase().contains('medic') ? 'Dose' : 'Amount';

@@ -11,6 +11,7 @@ import '../../models/extraction.dart';
 import '../../services/reminders.dart';
 import '../common/widgets.dart';
 import '../voice/voice_page.dart';
+import 'voice_reminder_sheet.dart';
 
 final _conversationProvider = StreamProvider.family<Conversation?, int>(
     (ref, id) => ref.watch(databaseProvider).watchConversation(id));
@@ -126,8 +127,7 @@ class SummaryPage extends ConsumerWidget {
     final actions = ref.watch(_actionsProvider(conversationId)).valueOrNull ?? const [];
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: AppColors.background,
-        title: const Text('Summary', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+        title: const Text('Summary', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
         actions: [
           IconButton(
             tooltip: 'Delete conversation',
@@ -164,7 +164,7 @@ class SummaryPage extends ConsumerWidget {
                       SizedBox(width: 10),
                       Expanded(
                           child: Text('Saved on this device.',
-                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
                     ]),
                   ),
                 if (c.emergency) const EmergencyBanner(),
@@ -347,44 +347,39 @@ class SavedActionCard extends ConsumerWidget {
       child: AppCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            IconBadge(icon: categoryIcon(action.category), background: bg, color: fg, size: 46),
-            const SizedBox(width: 14),
+            IconBadge(icon: categoryIcon(action.category), background: bg, color: fg),
+            const SizedBox(width: Space.m),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(action.displayText,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         decoration: action.done ? TextDecoration.lineThrough : null)),
-                const SizedBox(height: 6),
-                Wrap(spacing: 8, runSpacing: 6, children: [
+                if (when.isNotEmpty || action.amount != null) ...[
+                  const SizedBox(height: Space.xs),
+                  Text(
+                    [if (when.isNotEmpty) when, if (action.amount != null) '${amountLabel(action.category)}: ${action.amount}']
+                        .join(' · '),
+                    style: const TextStyle(fontSize: 16, color: AppColors.secondary),
+                  ),
+                ],
+                if (action.done || overdue || !clear) ...[
+                  const SizedBox(height: Space.s),
                   if (action.done)
                     const StatusPill('Done', color: AppColors.teal, background: AppColors.tealSoft)
                   else if (overdue)
                     const StatusPill('Overdue', color: AppColors.danger, background: AppColors.dangerSoft)
                   else
                     StatusPill(statusLabel(status), color: fg, background: bg),
-                  if (checked)
-                    StatusPill(
-                        'Checked with ${action.checkedSource} · ${friendlyDateTime(action.checkedAt!)}',
-                        color: AppColors.teal,
-                        background: AppColors.tealSoft)
-                  else
-                    const StatusPill('Remembered, not verified'),
-                ]),
+                ],
               ]),
             ),
           ]),
-          if (when.isNotEmpty || action.amount != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Text(
-                [if (when.isNotEmpty) when, if (action.amount != null) 'Amount: ${action.amount}'].join('   ·   '),
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-              ),
-            ),
           if (action.sourcePhrase != null) YouSaid(action.sourcePhrase!),
           if (medicine) const MedicineNotice(),
+          TrustLine(
+              checkedBy: checked ? '${action.checkedSource} · ${friendlyDateTime(action.checkedAt!)}' : null),
           if (!action.done) ...[
-            const Divider(height: 28),
+            const Divider(height: Space.xxl),
             Row(children: [
               const Icon(Icons.notifications_active_outlined, size: 22, color: AppColors.muted),
               const SizedBox(width: 8),
@@ -396,7 +391,7 @@ class SavedActionCard extends ConsumerWidget {
                 contentPadding: EdgeInsets.zero,
                 value: action.remindToAsk,
                 title: const Text('Remind me to ask', style: TextStyle(fontSize: 17)),
-                subtitle: Text('Tomorrow morning: ask about “${action.sourcePhrase ?? action.displayText}”.'),
+                subtitle: Text('Tomorrow morning: ask about “${action.sourcePhrase ?? action.displayText}”'),
                 onChanged: (v) async {
                   await db.updateAction(action.id, SavedActionsCompanion(remindToAsk: Value(v)));
                   await db.clearReminders(action.id, kind: 'ask');
@@ -431,13 +426,19 @@ class SavedActionCard extends ConsumerWidget {
                       label: const Text('Confirm time')),
               ]),
             if (block == null)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
+              Wrap(spacing: Space.s, runSpacing: Space.s, children: [
+                OutlinedButton.icon(
+                    onPressed: () async {
+                      final at = await showVoiceReminderSheet(context, language: language);
+                      if (at != null) await db.addReminder(action.id, at);
+                    },
+                    icon: const Icon(Icons.mic_none),
+                    label: const Text('Say a time')),
+                TextButton.icon(
                     onPressed: () => _addReminder(context, db),
                     icon: const Icon(Icons.add_alarm),
-                    label: const Text('Add reminder')),
-              ),
+                    label: const Text('Pick a time')),
+              ]),
           ],
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [

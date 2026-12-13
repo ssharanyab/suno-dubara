@@ -1,8 +1,14 @@
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from app.config import settings
+from datetime import datetime, timedelta
+
 from app.schemas import (
     AnswerRequest,
+    AskRequest,
+    AskResponse,
+    ReminderTimeRequest,
+    ReminderTimeResponse,
     CorrectionRequest,
     CorrectionResponse,
     ExtractRequest,
@@ -11,7 +17,8 @@ from app.schemas import (
     TranscriptionResponse,
 )
 from app.services.audio import prepare_audio_chunks
-from app.services.providers import answer_item, correction, extract, speech, transcribe
+from app.services.providers import answer_item, ask, correction, extract, reminder_time_from_model, speech, transcribe
+from app.services.reminder_time import IST, parse_reminder_time
 from app.services.dates import clarify_ambiguous_weekday, order_questions
 from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
 
@@ -38,7 +45,7 @@ async def extract_actions(request: ExtractRequest):
         result = order_questions(clarify_ambiguous_weekday(sample_extraction(), SAMPLE_TRANSCRIPT))
         result.context = f"Sample mode (example, not your recording) — {result.context}"
         return result
-    return await extract(request.transcript)
+    return await extract(request.transcript, request.language)
 
 
 @router.post("/answer")
@@ -65,3 +72,27 @@ async def correct_item(request: CorrectionRequest):
 @router.post("/tts", response_model=TtsResponse)
 async def text_to_speech(request: TtsRequest):
     return await speech(request.text, request.language)
+
+
+@router.post("/ask", response_model=AskResponse)
+async def ask_memory(request: AskRequest):
+    return await ask(request)
+
+
+@router.post("/reminder-time", response_model=ReminderTimeResponse)
+async def reminder_time(request: ReminderTimeRequest):
+    now = datetime.now(IST)
+    parsed = parse_reminder_time(request.text, now)
+    if parsed.at is not None:
+        return ReminderTimeResponse(at=parsed.at.strftime("%Y-%m-%dT%H:%M"))
+    if parsed.needs == "period":
+        return ReminderTimeResponse(needs="period")
+    day, time = await reminder_time_from_model(request.text)
+    try:
+        at = datetime.strptime(f"{day} {time}", "%Y-%m-%d %H:%M").replace(tzinfo=IST) if day and time else None
+    except ValueError:
+        at = None
+    # Only a clearly stated, future time within a year is accepted.
+    if at is None or at <= now or at > now + timedelta(days=366):
+        return ReminderTimeResponse(needs="time")
+    return ReminderTimeResponse(at=at.strftime("%Y-%m-%dT%H:%M"))

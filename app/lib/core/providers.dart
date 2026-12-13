@@ -22,6 +22,7 @@ class AppPrefs {
     this.voiceReplies = true,
     this.dayBefore = const TimeOfDay(hour: 19, minute: 0),
     this.sameDay = const TimeOfDay(hour: 9, minute: 0),
+    this.largeText = false,
   });
 
   factory AppPrefs.fromMap(Map<String, String> m) => AppPrefs(
@@ -30,11 +31,13 @@ class AppPrefs {
             const TimeOfDay(hour: 19, minute: 0),
         sameDay: parseTime(m['reminder_same_day']) ??
             const TimeOfDay(hour: 9, minute: 0),
+        largeText: m['large_text'] == 'true',
       );
 
   final bool voiceReplies;
   final TimeOfDay dayBefore;
   final TimeOfDay sameDay;
+  final bool largeText;
 }
 
 TimeOfDay? parseTime(String? value) {

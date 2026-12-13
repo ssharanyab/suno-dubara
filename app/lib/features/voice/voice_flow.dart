@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../../core/providers.dart';
+import '../../core/voice_lines.dart';
 import '../../data/app_database.dart';
 import '../../models/extraction.dart';
 import '../../services/api_client.dart';
@@ -11,6 +12,7 @@ import '../../services/browser.dart' as browser;
 import '../../services/reminders.dart';
 import '../../services/speech_service.dart';
 import '../../services/voice_recorder.dart';
+import '../common/voice_orb.dart';
 
 const sampleTranscript =
     'Doctor bola subah tablet khane ke baad leni hai, dusri raat ko. Blood test next Monday.';
@@ -24,6 +26,7 @@ enum VoiceStage {
   nothingActionable,
   question,
   preview,
+  teachBack,
   error,
 }
 
@@ -48,6 +51,7 @@ class VoiceFlow extends ChangeNotifier {
     required this.prefs,
   }) {
     _visibilitySub = browser.pageVisibilityChanges.listen(_onVisibility);
+    speech.speaking.addListener(_notify);
   }
 
   final ApiClient api;
@@ -89,6 +93,27 @@ class VoiceFlow extends ChangeNotifier {
   String? correctingItemId;
   final StreamController<String> _flash = StreamController.broadcast();
   Stream<String> get flashes => _flash.stream;
+
+  // Teach-back: read each action back and ask "Is this right?"
+  int teachIndex = 0;
+  bool teachBusy = false;
+  bool teachFinished = false;
+  String? teachNote;
+
+  VoiceLines get lines => VoiceLines(replyLanguage);
+
+  /// What the app is doing with sound, for the Listening / Thinking / Speaking display.
+  VoicePhase get phase {
+    if (speech.speaking.value) return VoicePhase.speaking;
+    if (recorder.active && !recorder.paused) return VoicePhase.listening;
+    if (stage == VoiceStage.processing || busy || teachBusy || correctingItemId != null) {
+      return VoicePhase.thinking;
+    }
+    return VoicePhase.idle;
+  }
+
+  /// Tap on the orb while the app talks: stop talking at once. The flow then listens.
+  void interrupt() => speech.stop();
 
   ClarifyingQuestion? get currentQuestion =>
       currentItemId == null ? null : extraction?.questionFor(currentItemId!);
@@ -207,7 +232,7 @@ class VoiceFlow extends ChangeNotifier {
   Future<void> runExtraction() async {
     _set(VoiceStage.processing, 'Finding what matters…');
     try {
-      final result = await api.extract(transcript);
+      final result = await api.extract(transcript, language: replyLanguage);
       if (_disposed) return;
       extraction = result;
       sampleMode = result.sampleMode;
@@ -219,6 +244,11 @@ class VoiceFlow extends ChangeNotifier {
       _queue
         ..clear()
         ..addAll(result.questions.map((q) => q.itemId).take(5));
+      if (prefs().voiceReplies) {
+        for (final q in result.questions.take(5)) {
+          speech.prefetch(q.spoken, replyLanguage);
+        }
+      }
       _finishedQuestions.clear();
       questionNumber = 0;
       await _nextQuestion();
@@ -261,7 +291,7 @@ class VoiceFlow extends ChangeNotifier {
     questionNote = null;
     pendingAnswer = null;
     _set(VoiceStage.question);
-    await _speakAndListen(currentQuestion!.prompt);
+    await _speakAndListen(currentQuestion!.spoken);
   }
 
   Future<void> _speakAndListen(String text) async {
@@ -359,7 +389,7 @@ class VoiceFlow extends ChangeNotifier {
       _reasks = 1;
       questionNote = 'Sorry, that wasn’t clear to us. Asking once more.';
       _notify();
-      return _speakAndListen('Sorry, could you say that once more? ${currentQuestion!.prompt}');
+      return _speakAndListen(lines.didNotCatch(currentQuestion!.spoken));
     }
     typingOffered = true;
     questionNote = 'Please type the answer below, or choose “I don’t know”.';
@@ -386,11 +416,136 @@ class VoiceFlow extends ChangeNotifier {
     _set(VoiceStage.preview);
     final ext = extraction;
     if (!speak || ext == null || !prefs().voiceReplies) return;
-    final n = ext.items.length, open = ext.unresolvedCount;
-    await speech.speak(
-        'I found $n ${n == 1 ? 'action' : 'actions'}. '
-        '${open == 0 ? 'Everything looks clear.' : '$open still ${open == 1 ? 'needs' : 'need'} checking.'}',
-        replyLanguage);
+    await speech.speak(lines.previewHeadline(ext.items.length, ext.unresolvedCount), replyLanguage);
+    // Voice-first: go straight on to reading each action back, unless the user moved on.
+    if (!_disposed && stage == VoiceStage.preview && ext.items.isNotEmpty) await startTeachBack();
+  }
+
+  // ---------------- teach-back ----------------
+
+  Future<void> _say(String text) async {
+    await recorder.stop(RecordingEnd.cancelled);
+    if (prefs().voiceReplies) await speech.speak(text, replyLanguage);
+  }
+
+  Future<void> startTeachBack() async {
+    final ext = extraction;
+    if (ext == null || ext.items.isEmpty) return;
+    teachIndex = 0;
+    teachFinished = false;
+    teachNote = null;
+    _set(VoiceStage.teachBack);
+    await _say(lines.teachBackIntro(ext.items.length));
+    await _teachItem();
+  }
+
+  ActionItem? get teachItem {
+    final items = extraction?.items ?? const <ActionItem>[];
+    return teachIndex < items.length ? items[teachIndex] : null;
+  }
+
+  Future<void> _teachItem({bool again = false}) async {
+    final item = teachItem;
+    if (item == null) return _teachFinish();
+    final at = teachIndex;
+    teachNote = null;
+    _notify();
+    await _say(again ? lines.teachBackYesNo() : lines.teachBackItem(at + 1, item.spokenText));
+    if (_disposed || stage != VoiceStage.teachBack || teachIndex != at) return;
+    final heard = await _listenOnce();
+    if (_disposed || stage != VoiceStage.teachBack || teachIndex != at) return;
+    if (heard == null) {
+      teachNote = lines.hi ? 'हाँ या नहीं दबाइए, या गोले को छूकर बोलिए।' : 'Tap Yes or No, or tap the circle to answer.';
+      return _notify();
+    }
+    switch (classifyYesNo(heard)) {
+      case YesNo.yes:
+        return teachAnswer(true);
+      case YesNo.no:
+        return teachAnswer(false);
+      case YesNo.unclear:
+        if (!again) return _teachItem(again: true);
+        teachNote = lines.hi ? 'हाँ या नहीं दबाइए।' : 'Tap Yes or No.';
+        _notify();
+    }
+  }
+
+  /// Tap on the orb in teach-back: listen for yes or no again.
+  Future<void> teachListenAgain() => _teachItem(again: true);
+
+  Future<void> teachAnswer(bool yes) async {
+    await recorder.stop(RecordingEnd.cancelled);
+    speech.stop();
+    if (yes) {
+      teachIndex++;
+      return _teachItem();
+    }
+    return _teachCorrection();
+  }
+
+  Future<void> _teachCorrection() async {
+    final item = teachItem;
+    if (item == null) return;
+    final at = teachIndex;
+    await _say(lines.teachBackWhatChange());
+    if (_disposed || stage != VoiceStage.teachBack || teachIndex != at) return;
+    final heard = await _listenOnce();
+    if (_disposed || stage != VoiceStage.teachBack || teachIndex != at) return;
+    if (heard == null) {
+      teachNote = lines.hi ? 'बदलने के लिए “Edit” दबाइए।' : 'Tap Edit to change it by typing.';
+      return _notify();
+    }
+    final ext = extraction!;
+    teachBusy = true;
+    _notify();
+    try {
+      final updated = await api.answer(transcript: transcript, extraction: ext, itemId: item.id, answer: heard);
+      undoStack.add(ext);
+      extraction = updated;
+      if (conversationId != null) await db.updateDraft(conversationId!, extraction: updated);
+      teachBusy = false;
+      _notify();
+      await _say(lines.teachBackUpdated(updated.item(item.id)?.spokenText ?? item.spokenText));
+      if (_disposed || stage != VoiceStage.teachBack || teachIndex != at) return;
+      teachIndex++;
+      return _teachItem();
+    } on ApiException catch (e) {
+      teachBusy = false;
+      teachNote = e.message;
+      _notify();
+    }
+  }
+
+  Future<String?> _listenOnce() async {
+    mode = RecordMode.answer;
+    _notify();
+    final result = await recorder.record(VadRules.answer);
+    if (result.end != RecordingEnd.finished) return null;
+    teachBusy = true;
+    _notify();
+    try {
+      final text = (await api.transcribe(result.wav!)).transcript;
+      return text.isEmpty ? null : text;
+    } on ApiException {
+      return null;
+    } finally {
+      teachBusy = false;
+      _notify();
+    }
+  }
+
+  Future<void> _teachFinish() async {
+    await _say(lines.teachBackDone());
+    if (_disposed || stage != VoiceStage.teachBack) return;
+    teachFinished = true;
+    _notify();
+  }
+
+  /// Leave teach-back and show the plain preview.
+  Future<void> stopTeachBack() async {
+    await recorder.stop(RecordingEnd.cancelled);
+    speech.stop();
+    _set(VoiceStage.preview);
   }
 
   Future<void> listen(ActionItem item) async {
@@ -525,6 +680,7 @@ class VoiceFlow extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    speech.speaking.removeListener(_notify);
     _visibilitySub?.cancel();
     speech.stop();
     _flash.close();

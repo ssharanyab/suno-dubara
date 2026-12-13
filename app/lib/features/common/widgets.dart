@@ -19,33 +19,61 @@ IconData categoryIcon(String category) {
 }
 
 (Color, Color) statusColors(ItemStatus s) => switch (s) {
-      ItemStatus.clear => (AppColors.teal, AppColors.tealSoft),
+      ItemStatus.clear => (AppColors.secondary, AppColors.raised),
       ItemStatus.unclear => (AppColors.amber, AppColors.amberSoft),
       ItemStatus.missing => (AppColors.amber, AppColors.amberSoft),
       ItemStatus.conflicting => (AppColors.danger, AppColors.dangerSoft),
     };
 
+String friendlyWhenOf(ActionItem item) => friendlyWhen(item.date, item.time);
+
 class SectionHeader extends StatelessWidget {
-  const SectionHeader(this.title, {super.key, this.actionLabel, this.onAction, this.count});
+  const SectionHeader(this.title, {super.key, this.actionLabel, this.onAction, this.count, this.color});
 
   final String title;
   final String? actionLabel;
   final VoidCallback? onAction;
   final int? count;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 28, bottom: 12),
+        padding: const EdgeInsets.only(top: Space.xxl, bottom: Space.m),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
           children: [
-            Expanded(
-              child: Text(count == null ? title : '$title ($count)',
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontSize: 24)),
-            ),
-            if (actionLabel != null)
-              TextButton(onPressed: onAction, child: Text(actionLabel!)),
+            Text(title, style: Theme.of(context).textTheme.titleLarge?.copyWith(color: color)),
+            if (count != null) ...[
+              const SizedBox(width: Space.s),
+              Text('$count',
+                  style: const TextStyle(fontSize: 18, color: AppColors.muted, fontFeatures: [FontFeature.tabularFigures()])),
+            ],
+            const Spacer(),
+            if (actionLabel != null) TextButton(onPressed: onAction, child: Text(actionLabel!)),
           ],
         ),
+      );
+}
+
+class _Notice extends StatelessWidget {
+  const _Notice({required this.icon, required this.text, required this.color, required this.background});
+  final IconData icon;
+  final String text;
+  final Color color;
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: Space.l),
+        padding: const EdgeInsets.all(Space.l),
+        decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(Radii.control)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, color: color, size: 24),
+          const SizedBox(width: Space.m),
+          Expanded(child: Text(text, style: TextStyle(fontSize: 17, height: 1.4, fontWeight: FontWeight.w500, color: color))),
+        ]),
       );
 }
 
@@ -53,52 +81,22 @@ class EmergencyBanner extends StatelessWidget {
   const EmergencyBanner({super.key});
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: double.infinity,
-        margin: const EdgeInsets.only(bottom: 16),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: AppColors.dangerSoft,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.danger),
-        ),
-        child: const Row(children: [
-          Icon(Icons.emergency_outlined, color: AppColors.danger, size: 30),
-          SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              'This may be an emergency. In India, call 112 now.',
-              style: TextStyle(
-                  fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.danger),
-            ),
-          ),
-        ]),
-      );
+  Widget build(BuildContext context) => const _Notice(
+      icon: Icons.emergency_outlined,
+      text: 'This may be an emergency. In India, call 112 now.',
+      color: AppColors.danger,
+      background: AppColors.dangerSoft);
 }
 
 class SampleBanner extends StatelessWidget {
   const SampleBanner({super.key});
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: double.infinity,
-        margin: const EdgeInsets.only(bottom: 16),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppColors.amberSoft,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: const Row(children: [
-          Icon(Icons.science_outlined, color: AppColors.amber),
-          SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Sample mode — an example, not an analysis of your words. Add a Gemini key to use real results.',
-              style: TextStyle(fontSize: 16, color: AppColors.amber, fontWeight: FontWeight.w600),
-            ),
-          ),
-        ]),
-      );
+  Widget build(BuildContext context) => const _Notice(
+      icon: Icons.science_outlined,
+      text: 'Sample mode. This is an example, not an analysis of your words.',
+      color: AppColors.amber,
+      background: AppColors.amberSoft);
 }
 
 class MedicineNotice extends StatelessWidget {
@@ -106,19 +104,23 @@ class MedicineNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const Padding(
-        padding: EdgeInsets.only(top: 8),
-        child: Row(children: [
-          Icon(Icons.health_and_safety_outlined, size: 20, color: AppColors.danger),
-          SizedBox(width: 6),
+        padding: EdgeInsets.only(top: Space.s),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(
+            padding: EdgeInsets.only(top: 2),
+            child: Icon(Icons.health_and_safety_outlined, size: 18, color: AppColors.danger),
+          ),
+          SizedBox(width: Space.s),
           Expanded(
-            child: Text('Medicines need confirmation from a doctor or pharmacist.',
-                style: TextStyle(fontSize: 15, color: AppColors.danger, fontWeight: FontWeight.w600)),
+            child: Text('Check medicines with a doctor or pharmacist',
+                style: TextStyle(fontSize: 15, color: AppColors.danger, fontWeight: FontWeight.w500)),
           ),
         ]),
       );
 }
 
-/// "You said: …" quote of the exact source phrase.
+/// The signature: the exact words that were said, in the speaker's own script,
+/// set off by a thin teal rule. Shown wherever a fact came from speech.
 class YouSaid extends StatelessWidget {
   const YouSaid(this.phrase, {super.key});
   final String phrase;
@@ -126,18 +128,36 @@ class YouSaid extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         width: double.infinity,
-        margin: const EdgeInsets.only(top: 10),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: AppColors.background,
-          borderRadius: BorderRadius.circular(12),
+        margin: const EdgeInsets.only(top: Space.m),
+        padding: const EdgeInsets.fromLTRB(Space.m, Space.xs, Space.s, Space.xs),
+        decoration: const BoxDecoration(
+          border: Border(left: BorderSide(color: AppColors.teal, width: 3)),
         ),
-        child: Text.rich(TextSpan(children: [
-          const TextSpan(
-              text: 'You said: ',
-              style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.muted)),
-          TextSpan(text: '“$phrase”', style: const TextStyle(fontStyle: FontStyle.italic)),
-        ]), style: const TextStyle(fontSize: 16, color: AppColors.ink)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('You said', style: TextStyle(fontSize: 14, color: AppColors.muted)),
+          const SizedBox(height: 2),
+          Text('“$phrase”', style: const TextStyle(fontSize: 18, height: 1.4, color: AppColors.ink)),
+        ]),
+      );
+}
+
+/// One quiet line under a card: where the fact stands.
+class TrustLine extends StatelessWidget {
+  const TrustLine({super.key, this.checkedBy});
+  final String? checkedBy;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: Space.m),
+        child: Row(children: [
+          Icon(checkedBy == null ? Icons.history_edu_outlined : Icons.verified_outlined,
+              size: 18, color: checkedBy == null ? AppColors.muted : AppColors.teal),
+          const SizedBox(width: Space.s),
+          Expanded(
+            child: Text(checkedBy == null ? 'Remembered, not verified' : 'Checked with $checkedBy',
+                style: TextStyle(fontSize: 15, color: checkedBy == null ? AppColors.muted : AppColors.teal)),
+          ),
+        ]),
       );
 }
 
@@ -162,54 +182,49 @@ class PreviewActionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final (fg, bg) = statusColors(item.status);
     final when = friendlyWhen(item.date, item.time);
+    final open = !item.isClear;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: Space.m),
       child: AppCard(
+        borderColor: open ? AppColors.amber.withValues(alpha: 0.35) : null,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            IconBadge(icon: categoryIcon(item.category), background: bg, color: fg, size: 46),
-            const SizedBox(width: 14),
+            IconBadge(icon: categoryIcon(item.category), background: bg, color: fg),
+            const SizedBox(width: Space.m),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(item.displayText, style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 6),
-                Wrap(spacing: 8, runSpacing: 6, children: [
+                if (when.isNotEmpty || item.amount != null) ...[
+                  const SizedBox(height: Space.xs),
+                  Text(
+                    [if (when.isNotEmpty) when, if (item.amount != null) '${amountLabel(item.category)}: ${item.amount}']
+                        .join(' · '),
+                    style: const TextStyle(fontSize: 16, color: AppColors.secondary),
+                  ),
+                ],
+                if (open) ...[
+                  const SizedBox(height: Space.s),
                   StatusPill(statusLabel(item.status), color: fg, background: bg),
-                  const StatusPill('Remembered, not verified'),
-                ]),
+                ],
               ]),
             ),
           ]),
-          if (when.isNotEmpty || item.amount != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Text(
-                [if (when.isNotEmpty) when, if (item.amount != null) 'Amount: ${item.amount}']
-                    .join('   ·   '),
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-              ),
-            ),
           if (item.sourcePhrase != null) YouSaid(item.sourcePhrase!),
           if (item.isMedicine) const MedicineNotice(),
           if (item.risk != null && !item.isMedicine)
             Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.only(top: Space.s),
               child: Text(item.risk!, style: Theme.of(context).textTheme.bodySmall),
             ),
-          const SizedBox(height: 10),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            OutlinedButton.icon(
-                onPressed: onListen,
-                icon: const Icon(Icons.volume_up_outlined),
-                label: const Text('Listen')),
-            OutlinedButton.icon(
-                onPressed: onEdit,
-                icon: const Icon(Icons.edit_outlined),
-                label: const Text('Edit')),
+          const TrustLine(),
+          const SizedBox(height: Space.m),
+          Wrap(spacing: Space.s, runSpacing: Space.s, children: [
+            OutlinedButton.icon(onPressed: onListen, icon: const Icon(Icons.volume_up_outlined, size: 20), label: const Text('Listen')),
+            OutlinedButton.icon(onPressed: onEdit, icon: const Icon(Icons.edit_outlined, size: 20), label: const Text('Edit')),
             OutlinedButton.icon(
                 onPressed: correcting ? null : onVoiceCorrect,
-                icon: Icon(correcting ? Icons.graphic_eq : Icons.mic_none),
-                label: Text(correcting ? 'Listening…' : 'Say correction')),
+                icon: Icon(correcting ? Icons.graphic_eq : Icons.mic_none, size: 20),
+                label: Text(correcting ? 'Listening' : 'Say correction')),
           ]),
         ]),
       ),
@@ -272,8 +287,8 @@ class _TranscriptCardState extends State<TranscriptCard> {
                   Text('Transcript', style: Theme.of(context).textTheme.titleMedium),
                   Text(
                       widget.onSubmitEdit == null
-                          ? 'Original words are kept.'
-                          : 'Original words are kept. Edit if needed.',
+                          ? 'Original words are kept'
+                          : 'Original words are kept. Edit if needed',
                       style: Theme.of(context).textTheme.bodySmall),
                 ]),
               ),
@@ -286,7 +301,7 @@ class _TranscriptCardState extends State<TranscriptCard> {
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               if (widget.transcript.isEmpty)
-                Text('Your words will appear here after processing.',
+                Text('Your words appear here after processing',
                     style: Theme.of(context).textTheme.bodySmall)
               else if (widget.onSubmitEdit == null)
                 SelectableText(widget.transcript, style: const TextStyle(fontSize: 18, height: 1.5))

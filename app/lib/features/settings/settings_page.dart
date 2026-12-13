@@ -47,17 +47,17 @@ class SettingsPage extends ConsumerWidget {
       children: [
         Text('Settings', style: Theme.of(context).textTheme.displaySmall),
         const SizedBox(height: 10),
-        Text('Make SunoDobara comfortable for you.', style: Theme.of(context).textTheme.bodyLarge),
+        Text('Make SunoDobara comfortable for you', style: Theme.of(context).textTheme.bodyLarge),
         const SizedBox(height: 28),
         AppCard(
           child: Row(children: [
-            const Icon(Icons.record_voice_over_outlined, size: 32, color: AppColors.ink),
+            const Icon(Icons.record_voice_over_outlined, size: 28, color: AppColors.secondary),
             const SizedBox(width: 16),
             const Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Speak questions aloud', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+                Text('Speak questions aloud', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
                 SizedBox(height: 4),
-                Text('Use your browser’s voice when available.',
+                Text('A natural voice reads each question and answer',
                     style: TextStyle(fontSize: 16, color: AppColors.muted)),
               ]),
             ),
@@ -72,15 +72,30 @@ class SettingsPage extends ConsumerWidget {
         ),
         const SizedBox(height: 16),
         AppCard(
+          child: Row(children: [
+            const Icon(Icons.text_increase, size: 28, color: AppColors.secondary),
+            const SizedBox(width: Space.l),
+            const Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Larger text', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
+                SizedBox(height: Space.xs),
+                Text('Make every word on screen bigger', style: TextStyle(fontSize: 16, color: AppColors.secondary)),
+              ]),
+            ),
+            Switch(value: prefs.largeText, onChanged: (v) => db.setSetting('large_text', '$v')),
+          ]),
+        ),
+        const SizedBox(height: Space.l),
+        AppCard(
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Padding(
               padding: EdgeInsets.only(top: 2),
-              child: Icon(Icons.notifications_active_outlined, size: 32, color: AppColors.ink),
+              child: Icon(Icons.notifications_active_outlined, size: 28, color: AppColors.secondary),
             ),
             const SizedBox(width: 16),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Reminder times', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+                const Text('Reminder times', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 const Text(
                   'Suggested: the day before at 7:00 PM and the same day at 9:00 AM. New saved actions use these '
@@ -115,12 +130,12 @@ class SettingsPage extends ConsumerWidget {
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Padding(
               padding: EdgeInsets.only(top: 2),
-              child: Icon(Icons.verified_user_outlined, size: 32, color: AppColors.ink),
+              child: Icon(Icons.verified_user_outlined, size: 28, color: AppColors.secondary),
             ),
             SizedBox(width: 16),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Your privacy', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+                Text('Your privacy', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
                 SizedBox(height: 4),
                 Text(
                   'Conversations are saved in this browser on this device. Audio and transcript text are sent to '

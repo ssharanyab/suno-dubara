@@ -99,7 +99,6 @@ class VoiceRecorder extends ChangeNotifier {
   final _pcm = BytesBuilder(copy: false);
   final List<double> levels = List.filled(32, 0, growable: true);
   StreamSubscription<Uint8List>? _audioSub;
-  StreamSubscription<Amplitude>? _ampSub;
   Completer<RecordingResult>? _done;
   VadTracker? tracker;
   double _lastDb = -160;
@@ -139,10 +138,15 @@ class VoiceRecorder extends ChangeNotifier {
         unawaited(_safeStop());
         return done.future;
       }
-      _audioSub = stream.listen(_pcm.add, onError: (_) => _finish(RecordingEnd.failed));
-      _ampSub = _recorder.onAmplitudeChanged(_step).listen((a) => _lastDb = a.current);
+      // Loudness is measured from the samples themselves: the plugin's amplitude stream can
+      // only be listened to once per recorder, which broke every second recording.
+      _audioSub = stream.listen((bytes) {
+        _pcm.add(bytes);
+        _lastDb = pcm16Dbfs(bytes);
+      }, onError: (_) => _finish(RecordingEnd.failed));
       _timer = Timer.periodic(_step, (_) => _tick());
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Microphone could not start: ${error.runtimeType}: $error');
       _finish(RecordingEnd.failed);
     }
     notifyListeners();
@@ -192,13 +196,11 @@ class VoiceRecorder extends ChangeNotifier {
     if (done == null || done.isCompleted || _finishing) return;
     _finishing = true;
     _timer?.cancel();
-    final audioSub = _audioSub, ampSub = _ampSub;
+    final audioSub = _audioSub;
     _audioSub = null;
-    _ampSub = null;
     // Stop the microphone, but never let a stuck browser call block the flow.
     await _safeStop();
     await audioSub?.cancel();
-    await ampSub?.cancel();
     final pcm = _pcm.takeBytes();
     paused = false;
     if (end == RecordingEnd.finished && pcm.isNotEmpty) {
@@ -227,6 +229,20 @@ class VoiceRecorder extends ChangeNotifier {
     unawaited(_recorder.dispose());
     super.dispose();
   }
+}
+
+/// Loudness of a chunk of 16-bit little-endian PCM, in dBFS (-160 for silence).
+double pcm16Dbfs(Uint8List bytes) {
+  final samples = bytes.length ~/ 2;
+  if (samples == 0) return -160;
+  final data = ByteData.sublistView(bytes);
+  var sum = 0.0;
+  for (var i = 0; i < samples; i++) {
+    final v = data.getInt16(i * 2, Endian.little) / 32768.0;
+    sum += v * v;
+  }
+  final rms = math.sqrt(sum / samples);
+  return rms <= 0 ? -160 : 20 * math.log(rms) / math.ln10;
 }
 
 Uint8List wavFromPcm16(Uint8List pcm, {int sampleRate = 16000}) {

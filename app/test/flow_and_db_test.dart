@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:suno_dobara/core/providers.dart';
+import 'package:suno_dobara/core/theme.dart';
 import 'package:suno_dobara/data/app_database.dart';
 import 'package:suno_dobara/features/common/first_use_notice.dart';
 import 'package:suno_dobara/features/home/home_page.dart';
@@ -52,7 +53,7 @@ class FakeApi extends ApiClient {
   bool failExtract = false;
 
   @override
-  Future<Extraction> extract(String transcript) async {
+  Future<Extraction> extract(String transcript, {String? language}) async {
     if (failExtract) throw const ApiException('Conversation analysis failed; retry.');
     return _sample();
   }
@@ -86,6 +87,7 @@ class FakeRecorder extends VoiceRecorder {
 }
 
 void main() {
+  useWebFonts = false; // no network in tests
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
 
   group('database', () {
@@ -273,15 +275,19 @@ void main() {
         overrides: [
           recentConversationsProvider.overrideWith((ref) => Stream.value(conversations)),
           upcomingActionsProvider.overrideWith((ref) => Stream.value(const [])),
+          allActionsProvider.overrideWith((ref) => Stream.value(const [])),
+          prefsProvider.overrideWith((ref) => Stream.value(const AppPrefs())),
         ],
         child: const SunoDobaraApp(home: Scaffold(body: HomePage())),
       );
 
-  testWidgets('home empty state offers recording and a sample', (tester) async {
+  testWidgets('home empty state explains the mic and offers the example', (tester) async {
     await tester.pumpWidget(home(const []));
-    await tester.pumpAndSettle();
-    expect(find.text('Remember a conversation'), findsOneWidget);
-    expect(find.text('Try a sample conversation'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Tap and tell me what you heard'), findsOneWidget);
+    expect(find.text('Try this example'), findsOneWidget);
+    expect(find.text('Read my day'), findsOneWidget);
   });
 
   testWidgets('a draft conversation shows Incomplete', (tester) async {
@@ -300,10 +306,11 @@ void main() {
       sampleMode: false,
     );
     await tester.pumpWidget(home([draft]));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Recent conversations'), findsOneWidget);
     expect(find.text('Incomplete'), findsOneWidget);
-    expect(find.text('2026-11-29 19:00:00'), findsOneWidget);
+    expect(find.text('29 Nov 2026, 7:00 PM'), findsOneWidget);
   });
 
   testWidgets(
@@ -312,7 +319,10 @@ void main() {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
     await tester.pumpWidget(ProviderScope(
-      overrides: [databaseProvider.overrideWithValue(db)],
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        prefsProvider.overrideWith((ref) => Stream.value(const AppPrefs())),
+      ],
       child: const SunoDobaraApp(
         home: FirstUseNotice(child: Scaffold(body: Text('APP_READY'))),
       ),
@@ -349,6 +359,6 @@ void main() {
 
 class _EmptyApi extends FakeApi {
   @override
-  Future<Extraction> extract(String transcript) async =>
+  Future<Extraction> extract(String transcript, {String? language}) async =>
       const Extraction(context: 'Small talk.', emergency: false, items: []);
 }

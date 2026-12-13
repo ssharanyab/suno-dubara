@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../data/app_database.dart';
+import '../common/voice_orb.dart';
 import '../home/home_page.dart';
 import '../settings/settings_page.dart';
 import '../summary/summary_page.dart';
@@ -93,7 +94,9 @@ class _AppShellState extends ConsumerState<AppShell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBody: true,
       body: SafeArea(
+        bottom: false,
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
@@ -101,39 +104,59 @@ class _AppShellState extends ConsumerState<AppShell> {
           ),
         ),
       ),
-      floatingActionButton: SizedBox(
-        width: 96,
-        height: 96,
-        child: FloatingActionButton(
-          heroTag: 'record',
-          tooltip: 'Remember a conversation',
-          onPressed: () => openVoice(context),
-          backgroundColor: AppColors.teal,
-          foregroundColor: Colors.white,
-          elevation: 6,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
-          child: const Icon(Icons.mic, size: 44),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(Space.l, 0, Space.l, Space.m),
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: SizedBox(
+                height: 96,
+                child: Stack(clipBehavior: Clip.none, alignment: Alignment.bottomCenter, children: [
+                  AppCard(
+                    radius: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: Space.l),
+                    color: Colors.white.withValues(alpha: 0.62),
+                    child: SizedBox(
+                      height: 72,
+                      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                        _NavButton(
+                            icon: Icons.home_outlined,
+                            label: 'Home',
+                            selected: _tab == 0,
+                            onTap: () => setState(() => _tab = 0)),
+                        _NavButton(
+                            icon: Icons.settings_outlined,
+                            label: 'Settings',
+                            selected: _tab == 1,
+                            onTap: () => setState(() => _tab = 1)),
+                      ]),
+                    ),
+                  ),
+                  Positioned(
+                    top: -6,
+                    child: Tooltip(
+                      message: 'Remember a conversation',
+                      child: Semantics(
+                        button: true,
+                        label: 'Remember a conversation',
+                        child: VoiceOrb(
+                          phase: VoicePhase.idle,
+                          size: 68,
+                          showLabel: false,
+                          rings: false,
+                          onTap: () => openVoice(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+          ),
         ),
-      ),
-      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
-      bottomNavigationBar: BottomAppBar(
-        height: 84,
-        color: Colors.white,
-        shape: const CircularNotchedRectangle(),
-        notchMargin: 10,
-        child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-          _NavButton(
-              icon: Icons.home_outlined,
-              label: 'Home',
-              selected: _tab == 0,
-              onTap: () => setState(() => _tab = 0)),
-          const SizedBox(width: 96),
-          _NavButton(
-              icon: Icons.settings_outlined,
-              label: 'Settings',
-              selected: _tab == 1,
-              onTap: () => setState(() => _tab = 1)),
-        ]),
       ),
     );
   }
@@ -149,23 +172,29 @@ class _NavButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? AppColors.teal : AppColors.muted;
+    final color = selected ? AppColors.teal : AppColors.secondary;
     return Semantics(
       selected: selected,
       button: true,
       label: label,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(Radii.control),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: Space.xl, vertical: Space.s),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, color: color, size: 30),
-            const SizedBox(height: 2),
-            Text(label, style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w700)),
+            Icon(selected ? _filled(icon) : icon, color: color, size: 26),
+            const SizedBox(height: Space.xs),
+            Text(label, style: TextStyle(color: color, fontSize: 15, fontWeight: selected ? FontWeight.w600 : FontWeight.w500)),
           ]),
         ),
       ),
     );
   }
 }
+
+IconData _filled(IconData icon) => switch (icon) {
+      Icons.home_outlined => Icons.home,
+      Icons.settings_outlined => Icons.settings,
+      _ => icon,
+    };

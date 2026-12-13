@@ -1,4 +1,5 @@
 import asyncio
+import os
 import base64
 import json
 import re
@@ -7,17 +8,28 @@ import httpx
 from fastapi import HTTPException
 
 from app.config import settings
-from app.schemas import ActionItem, Extraction, ItemStatus
+from app.schemas import ActionItem, AskRequest, AskResponse, AskSource, Extraction, ItemStatus
 from app.services.dates import (
     choice_to_iso,
     clarify_ambiguous_weekday,
+    date_context,
     normalize_items,
     order_questions,
 )
 from app.services.sample import SAMPLE_TRANSCRIPT, sample_extraction
 
 GEMINI_URL = "https://generativelanguage.googleapis.com"
-GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+GEMINI_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL") or "gemini-3.8-flash-lite-tts"  # flash-tts: only 10 requests/day on the free tier
+GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE") or "Kore"
+
+
+def speech_style(language: str) -> str:
+    """Ask for a warm, natural human delivery rather than a flat read-out."""
+    accent = "a natural Indian Hindi speaker" if language == "hi" else "a natural Indian English speaker"
+    return (
+        f"Speak like {accent}: warm, calm and caring, at an unhurried conversational pace, "
+        "like a kind family member helping an older person. Natural intonation and pauses, not robotic."
+    )
 
 
 def _candidate_text(payload: dict) -> str:
@@ -142,16 +154,40 @@ def _verify_sources(extraction: Extraction, transcript: str) -> Extraction:
     return extraction
 
 
-async def extract(transcript: str) -> Extraction:
+async def _retry_once(make_call):
+    """One automatic retry for transient model failures (rate limits, 5xx, malformed JSON)."""
+    try:
+        return await make_call()
+    except HTTPException as exc:
+        if exc.status_code != 502:
+            raise
+        await asyncio.sleep(0.6)
+        return await make_call()
+
+
+async def extract(transcript: str, language: str | None = None) -> Extraction:
     if not settings.gemini_api_key:
         return sample_extraction()
+    return await _retry_once(lambda: _extract_once(transcript, language))
+
+
+def _spoken_rule(language: str | None) -> str:
+    if language == "hi":
+        return (
+            " For every question also give spoken_prompt: the same question in simple spoken Hindi, "
+            "written in Devanagari, under 15 words, polite and calm; keep medicine and person names as said."
+        )
+    return " Set spoken_prompt to null."
+
+
+async def _extract_once(transcript: str, language: str | None = None) -> Extraction:
     schema = Extraction.model_json_schema()
     prompt = (
         "Extract only actions explicitly supported by this transcript. Every source_phrase and question "
         "source_phrase must be copied verbatim as a contiguous substring from this transcript; never "
         "combine separate phrases. Preserve exact source phrases, "
         "use null for unknown values, use English display_text/spoken_text, flag unclear or conflicting "
-        "details, and ask at most five questions. Dates use Asia/Kolkata. Return JSON matching this schema: "
+        "details. For every item whose status is not clear, add one entry to questions with that item_id, a short, specific question in simple English asking for exactly the missing or unclear detail (for example the medicine name, the dose, the time, which date, or how much), and choices only when the transcript itself offers alternatives; at most five questions." + _spoken_rule(language) + " " + date_context() + " Return JSON matching this schema: "
         f"{json.dumps(schema)}\nTranscript:\n{transcript}"
     )
     url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
@@ -183,7 +219,7 @@ async def extract(transcript: str) -> Extraction:
             result = result.model_copy(update={"sample_mode": False})
             _verify_sources(result, transcript)
             result = normalize_items(result)
-            return order_questions(clarify_ambiguous_weekday(result, transcript))
+            return order_questions(clarify_ambiguous_weekday(result, transcript, language=language))
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise HTTPException(502, "Conversation analysis failed; your recording is safe to retry.") from exc
 
@@ -208,11 +244,7 @@ async def speech(text: str, language: str) -> dict:
                                     "annotations": [
                                         {
                                             "type": "speech_metadata",
-                                            "style": (
-                                                "Hindi pronunciation"
-                                                if language == "hi"
-                                                else "English pronunciation"
-                                            ),
+                                            "style": speech_style(language),
                                         }
                                     ],
                                 }
@@ -221,7 +253,7 @@ async def speech(text: str, language: str) -> dict:
                     ],
                     "response_format": {"type": "audio"},
                     "generation_config": {
-                        "speech_config": [{"voice": "Kore"}],
+                        "speech_config": [{"voice": GEMINI_TTS_VOICE}],
                     },
                 },
             )
@@ -298,7 +330,7 @@ async def answer_item(extraction: Extraction, transcript: str, item_id: str, ans
         "Update exactly one action item using the user's clarification answer. Do not guess: if the "
         "answer does not clearly resolve the question (for example it is off-topic, inaudible or "
         "'I don't know'), keep status 'unclear' and leave unknown fields null. Keep the same id and "
-        "source_phrase. Dates are ISO YYYY-MM-DD in Asia/Kolkata, times are HH:MM 24-hour. Use English "
+        "source_phrase. Times are HH:MM 24-hour. " + date_context() + " Use English "
         "display_text and spoken_text and keep names exactly as spoken. Return only the item as JSON "
         f"matching this schema: {json.dumps(ActionItem.model_json_schema())}\n"
         f"Original conversation:\n{transcript}\n"
@@ -306,6 +338,12 @@ async def answer_item(extraction: Extraction, transcript: str, item_id: str, ans
         f"Question asked:\n{question.prompt if question else 'Clarify this item.'}\n"
         f"User answer (verbatim):\n{answer}"
     )
+    updated = await _retry_once(lambda: _answer_once(prompt))
+    updated = updated.model_copy(update={"id": target.id, "source_phrase": target.source_phrase})
+    return _replace_item(extraction, updated).model_copy(update={"sample_mode": False})
+
+
+async def _answer_once(prompt: str) -> ActionItem:
     url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
     async with httpx.AsyncClient(timeout=60) as client:
         try:
@@ -322,8 +360,114 @@ async def answer_item(extraction: Extraction, transcript: str, item_id: str, ans
             payload = response.json()
             if not isinstance(payload, dict):
                 raise ValueError("Invalid Gemini response")
-            updated = ActionItem.model_validate_json(_candidate_text(payload))
+            return ActionItem.model_validate_json(_candidate_text(payload))
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise HTTPException(502, "Could not understand the answer right now; please try again.") from exc
-    updated = updated.model_copy(update={"id": target.id, "source_phrase": target.source_phrase})
-    return _replace_item(extraction, updated).model_copy(update={"sample_mode": False})
+
+
+# ---------------- ask your memory ----------------
+
+
+def _record_text(record) -> str:
+    return "\n".join([record.summary, record.transcript, *record.actions])
+
+
+def _keyword_answer(request: AskRequest) -> AskResponse:
+    """Sample mode: a plain word-overlap search, clearly labelled."""
+    q = set(re.findall(r"[\w\u0900-\u097F]{3,}", request.question.casefold()))
+    best, score = None, 0
+    for record in request.records:
+        words = set(re.findall(r"[\w\u0900-\u097F]{3,}", _record_text(record).casefold()))
+        if len(q & words) > score:
+            best, score = record, len(q & words)
+    if best is None:
+        return AskResponse(found=False, answer="Not found in your saved conversations.",
+                           spoken_answer="", sources=[], sample_mode=True)
+    phrase = (best.actions[0] if best.actions else best.summary or best.transcript)[:300]
+    return AskResponse(found=True, answer=f"From {best.date}: {phrase}", spoken_answer=phrase,
+                       sources=[AskSource(record_id=best.id, phrase=phrase)], sample_mode=True)
+
+
+def _verify_ask(result: AskResponse, request: AskRequest) -> AskResponse:
+    """Only answers backed by a phrase that really is in a saved record survive."""
+    by_id = {r.id: _record_text(r).casefold() for r in request.records}
+    sources = [s for s in result.sources if s.record_id in by_id and s.phrase.casefold() in by_id[s.record_id]]
+    if not result.found or not sources:
+        return AskResponse(found=False, answer="Not found in your saved conversations.",
+                           spoken_answer="", sources=[], sample_mode=False)
+    return result.model_copy(update={"sources": sources, "sample_mode": False})
+
+
+async def ask(request: AskRequest) -> AskResponse:
+    if not request.records:
+        return AskResponse(found=False, answer="There are no saved conversations yet.", spoken_answer="", sources=[])
+    if not settings.gemini_api_key:
+        return _keyword_answer(request)
+    return await _retry_once(lambda: _ask_once(request))
+
+
+async def _ask_once(request: AskRequest) -> AskResponse:
+    records = json.dumps([r.model_dump() for r in request.records], ensure_ascii=False)
+    spoken = ("in simple spoken Hindi written in Devanagari, under 25 words" if request.language == "hi"
+              else "in simple spoken English, under 25 words")
+    prompt = (
+        "Answer the user's question using ONLY these saved conversation records. Never guess or add "
+        "anything that is not in them. If the records do not answer it, set found to false. "
+        "answer: a short plain English answer that names the date of the record. "
+        f"spoken_answer: the same answer {spoken}. sources: for each record used, its id and a phrase "
+        "copied verbatim (a contiguous substring) from that record's summary, transcript or actions. "
+        "Medicines: add that a doctor or pharmacist should confirm. " + date_context() +
+        f" Return JSON matching this schema: {json.dumps(AskResponse.model_json_schema())}\n"
+        f"Records:\n{records}\nQuestion (verbatim):\n{request.question}"
+    )
+    url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
+    async with httpx.AsyncClient(timeout=60) as client:
+        try:
+            response = await client.post(
+                url,
+                headers=_headers(),
+                json={
+                    "systemInstruction": {"parts": [{"text": "You answer only from the given records. Return JSON only."}]},
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid Gemini response")
+            result = AskResponse.model_validate_json(_candidate_text(payload))
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            raise HTTPException(502, "Could not search your conversations right now; please try again.") from exc
+    return _verify_ask(result, request)
+
+
+# ---------------- reminder time (model fallback) ----------------
+
+
+async def reminder_time_from_model(text: str) -> tuple[str | None, str | None]:
+    """Returns (date, time) as YYYY-MM-DD and HH:MM, or None for anything not clearly said."""
+    if not settings.gemini_api_key:
+        return None, None
+    prompt = (
+        "Read when the user wants to be reminded. " + date_context() +
+        " Return JSON {\"date\": \"YYYY-MM-DD\" or null, \"time\": \"HH:MM\" 24-hour or null}. "
+        "Use null when the day or the part of the day (morning or evening) is not clear; never guess.\n"
+        f"User (verbatim): {text}"
+    )
+    url = f"{GEMINI_URL}/v1beta/models/{settings.gemini_model}:generateContent"
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            response = await client.post(
+                url,
+                headers=_headers(),
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
+                },
+            )
+            response.raise_for_status()
+            data = json.loads(_candidate_text(response.json()))
+            return data.get("date"), data.get("time")
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+            raise HTTPException(502, "Could not understand the time right now; please try again.") from exc

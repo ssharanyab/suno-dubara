@@ -13,8 +13,7 @@ class AllActionsPage extends ConsumerWidget {
     final actions = ref.watch(allActionsProvider);
     return Scaffold(
       appBar: AppBar(
-          backgroundColor: AppColors.background,
-          title: const Text('All upcoming actions', style: TextStyle(fontWeight: FontWeight.w800))),
+          title: const Text('All upcoming actions', style: TextStyle(fontWeight: FontWeight.w600))),
       body: actions.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (_, __) => const Center(child: Text('Could not load actions.')),
@@ -42,8 +41,7 @@ class AllConversationsPage extends ConsumerWidget {
     final conversations = ref.watch(allConversationsProvider);
     return Scaffold(
       appBar: AppBar(
-          backgroundColor: AppColors.background,
-          title: const Text('All conversations', style: TextStyle(fontWeight: FontWeight.w800))),
+          title: const Text('All conversations', style: TextStyle(fontWeight: FontWeight.w600))),
       body: conversations.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (_, __) => const Center(child: Text('Could not load conversations.')),

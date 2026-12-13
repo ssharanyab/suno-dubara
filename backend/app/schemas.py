@@ -28,6 +28,7 @@ class ClarifyingQuestion(BaseModel):
     prompt: str = Field(min_length=1, max_length=2000)
     source_phrase: str = Field(min_length=1, max_length=2000)
     choices: list[str] = Field(default_factory=list, max_length=10)
+    spoken_prompt: str | None = Field(default=None, max_length=2000)
 
 
 class Extraction(BaseModel):
@@ -40,6 +41,7 @@ class Extraction(BaseModel):
 
 class ExtractRequest(BaseModel):
     transcript: str = Field(min_length=1, max_length=20000)
+    language: str | None = Field(default=None, max_length=8)
 
 
 class AnswerRequest(BaseModel):
@@ -76,3 +78,40 @@ class TtsResponse(BaseModel):
     provider: str
     audio_base64: str | None = None
     content_type: str | None = None
+
+
+class AskRecord(BaseModel):
+    id: int
+    date: str = Field(max_length=40)
+    summary: str = Field(default="", max_length=4000)
+    transcript: str = Field(default="", max_length=4000)
+    actions: list[str] = Field(default_factory=list, max_length=30)
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    language: str = Field(default="en", max_length=8)
+    records: list[AskRecord] = Field(default_factory=list, max_length=25)
+
+
+class AskSource(BaseModel):
+    record_id: int
+    phrase: str = Field(min_length=1, max_length=1000)
+
+
+class AskResponse(BaseModel):
+    found: bool
+    answer: str = Field(max_length=2000)
+    spoken_answer: str = Field(max_length=2000)
+    sources: list[AskSource] = Field(default_factory=list, max_length=5)
+    sample_mode: bool = False
+
+
+class ReminderTimeRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    language: str = Field(default="en", max_length=8)
+
+
+class ReminderTimeResponse(BaseModel):
+    at: str | None = None  # local Asia/Kolkata time, YYYY-MM-DDTHH:MM
+    needs: str | None = None  # "time" or "period" when it must ask again
