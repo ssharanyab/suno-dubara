@@ -244,11 +244,6 @@ class VoiceFlow extends ChangeNotifier {
       _queue
         ..clear()
         ..addAll(result.questions.map((q) => q.itemId).take(5));
-      if (prefs().voiceReplies) {
-        for (final q in result.questions.take(5)) {
-          speech.prefetch(q.spoken, replyLanguage);
-        }
-      }
       _finishedQuestions.clear();
       questionNumber = 0;
       await _nextQuestion();
@@ -291,7 +286,22 @@ class VoiceFlow extends ChangeNotifier {
     questionNote = null;
     pendingAnswer = null;
     _set(VoiceStage.question);
+    _prefetchFollowing(next);
     await _speakAndListen(currentQuestion!.spoken);
+  }
+
+  /// Fetch only the question after [current], so the server's small daily speech quota is
+  /// not spent on questions the person may skip or that change after an answer.
+  void _prefetchFollowing(String current) {
+    if (!prefs().voiceReplies) return;
+    final ext = extraction!;
+    for (final id in _queue.skip(_queue.indexOf(current) + 1)) {
+      if (_finishedQuestions.contains(id)) continue;
+      final question = ext.questionFor(id);
+      if (question == null || (ext.item(id)?.isClear ?? true)) continue;
+      speech.prefetch(question.spoken, replyLanguage);
+      return;
+    }
   }
 
   Future<void> _speakAndListen(String text) async {

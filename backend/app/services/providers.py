@@ -3,6 +3,7 @@ import os
 import base64
 import json
 import re
+from collections import OrderedDict
 
 import httpx
 from fastapi import HTTPException
@@ -224,9 +225,36 @@ async def _extract_once(transcript: str, language: str | None = None) -> Extract
             raise HTTPException(502, "Conversation analysis failed; your recording is safe to retry.") from exc
 
 
+# Generated speech by (language, text). The free TTS tier allows only a few requests a day,
+# and the app repeats the same phrases (headlines, questions after a reload), so reuse them.
+SPEECH_CACHE_SIZE = 128
+_speech_cache: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
+_speech_in_flight: dict[tuple[str, str], "asyncio.Future[dict]"] = {}
+
+
 async def speech(text: str, language: str) -> dict:
     if not settings.gemini_api_key:
         return {"provider": "browser", "audio_base64": None, "content_type": None}
+    key = (language, text)
+    if key in _speech_cache:
+        _speech_cache.move_to_end(key)
+        return _speech_cache[key]
+    pending = _speech_in_flight.get(key)
+    if pending is not None:
+        return await asyncio.shield(pending)
+    task = asyncio.ensure_future(_generate_speech(text, language))
+    _speech_in_flight[key] = task
+    try:
+        result = await task
+    finally:
+        _speech_in_flight.pop(key, None)
+    _speech_cache[key] = result
+    if len(_speech_cache) > SPEECH_CACHE_SIZE:
+        _speech_cache.popitem(last=False)
+    return result
+
+
+async def _generate_speech(text: str, language: str) -> dict:
     async with httpx.AsyncClient(timeout=60) as client:
         try:
             response = await client.post(
@@ -282,6 +310,10 @@ async def speech(text: str, language: str) -> dict:
                 "audio_base64": audio_data,
                 "content_type": "audio/wav",
             }
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                raise HTTPException(429, "Spoken replies are paused for now; the text is still available.") from exc
+            raise HTTPException(502, "Speech playback failed; the text is still available.") from exc
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise HTTPException(502, "Speech playback failed; the text is still available.") from exc
 

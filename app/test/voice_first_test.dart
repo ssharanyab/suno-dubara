@@ -64,6 +64,19 @@ ActionWithConversation _row(int id, String text, {String? date, String status = 
   return ActionWithConversation(a, c);
 }
 
+class _SpeechApi extends ApiClient {
+  _SpeechApi(this.fail);
+  final bool Function() fail;
+  final calls = <String>[];
+
+  @override
+  Future<SpeechAudio?> speech(String text, String language) async {
+    calls.add(text);
+    if (fail()) throw const ApiException('Spoken replies are paused for now.');
+    return const SpeechAudio('UklGRg==', 'audio/wav');
+  }
+}
+
 void main() {
   useWebFonts = false;
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -185,4 +198,27 @@ void main() {
     expect(ClarifyingQuestion.fromJson({'item_id': 'x', 'prompt': 'When?', 'source_phrase': 'p'}).spoken, 'When?');
   });
 
+  test('server speech is reused for repeated text and paused after a failure', () async {
+    var failing = false;
+    var now = DateTime(2026, 12, 13, 9);
+    final api = _SpeechApi(() => failing);
+    final speech = SpeechService(api, clock: () => now);
+
+    speech.prefetch('Question one', 'hi');
+    await speech.speak('Question one', 'hi');
+    await speech.speak('Question one', 'hi');
+    expect(api.calls, ['Question one']);
+
+    failing = true;
+    await speech.speak('Question two', 'hi');
+    await speech.speak('Question two', 'hi');
+    await speech.speak('Question three', 'hi');
+    expect(api.calls, ['Question one', 'Question two'], reason: 'no retries during the cooldown');
+
+    now = now.add(SpeechService.serverCooldown);
+    failing = false;
+    await speech.speak('Question three', 'hi');
+    expect(api.calls.last, 'Question three');
+    expect(speech.speaking.value, isFalse);
+  });
 }

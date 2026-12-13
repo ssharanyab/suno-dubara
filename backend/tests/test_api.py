@@ -254,6 +254,47 @@ def test_gemini_speech_failure_returns_error_instead_of_browser_sample(monkeypat
     assert error.value.status_code == 502
 
 
+def test_gemini_speech_reuses_audio_for_repeated_text(monkeypatch):
+    from app.services import providers
+
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
+    monkeypatch.setattr(providers, "_speech_cache", providers.OrderedDict())
+    audio = base64.b64encode(b"RIFF-test-audio").decode("ascii")
+    calls = []
+
+    class CountingClient(MockAsyncClient):
+        async def post(self, url, **kwargs):
+            calls.append(kwargs["json"]["input"][0]["content"][0]["text"])
+            await asyncio.sleep(0)
+            return await super().post(url, **kwargs)
+
+    mock = CountingClient(
+        httpx.Response(200, json={"steps": [{"content": [{"type": "audio", "data": audio}]}]})
+    )
+    monkeypatch.setattr("app.services.providers.httpx.AsyncClient", lambda **_: mock)
+
+    async def run():
+        together = await asyncio.gather(speech("Kal subah", "hi"), speech("Kal subah", "hi"))
+        later = await speech("Kal subah", "hi")
+        other_language = await speech("Kal subah", "en")
+        return together, later, other_language
+
+    together, later, other_language = asyncio.run(run())
+
+    assert calls == ["Kal subah", "Kal subah"]  # once for hi (shared), once for en
+    assert all(r["audio_base64"] == audio for r in [*together, later, other_language])
+
+
+def test_gemini_speech_rate_limit_is_reported_as_429(monkeypatch):
+    monkeypatch.setattr("app.services.providers.settings.gemini_api_key", "test-key")
+    mock_provider_client(monkeypatch, httpx.Response(429, json={"error": {"code": "too_many_requests"}}))
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(speech("Rate limited", "en"))
+
+    assert error.value.status_code == 429
+
+
 def test_seventy_seconds_are_split_without_dropping_time():
     chunks = chunk_ranges(70, [25.0, 51.0])
     assert all(duration <= 28 for _, duration in chunks)

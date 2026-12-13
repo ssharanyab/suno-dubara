@@ -11,11 +11,17 @@ import 'browser.dart' as browser;
 /// voice is the fallback when the server has no key, is slow or fails. Callers must stop the
 /// microphone before calling [speak]; the app never listens during playback.
 class SpeechService {
-  SpeechService(this._api);
+  SpeechService(this._api, {DateTime Function()? clock}) : _now = clock ?? DateTime.now;
+
+  /// After a server failure (often the free tier's daily quota), stop asking the server
+  /// for this long and use the browser voice, so one failure does not become a burst of them.
+  static const serverCooldown = Duration(minutes: 5);
 
   final ApiClient _api;
+  final DateTime Function() _now;
   final ValueNotifier<bool> speaking = ValueNotifier(false);
   final Map<String, Future<SpeechAudio?>> _cache = {};
+  DateTime? _serverPausedUntil;
 
   Future<void> speak(String text, String language) async {
     if (text.trim().isEmpty || browser.pageHidden) return;
@@ -41,17 +47,26 @@ class SpeechService {
 
   Future<SpeechAudio?> _naturalVoice(String text, String language) {
     final key = '$language|$text';
-    return _cache[key] ??= _fetch(key, text, language);
+    final cached = _cache[key];
+    if (cached != null) return cached;
+    final pausedUntil = _serverPausedUntil;
+    if (pausedUntil != null && _now().isBefore(pausedUntil)) return Future.value(null);
+    return _cache[key] = _fetch(key, text, language);
   }
 
   Future<SpeechAudio?> _fetch(String key, String text, String language) async {
     if (_cache.length > 20) _cache.remove(_cache.keys.first);
     try {
       final audio = await _api.speech(text, language).timeout(const Duration(seconds: 15));
-      if (audio == null) _cache.remove(key);
+      // No audio means the server has no key: browser voice for the rest of the session.
+      if (audio == null) {
+        _serverPausedUntil = DateTime(9999);
+        _cache.remove(key);
+      }
       return audio;
     } catch (_) {
-      _cache.remove(key); // let a later attempt retry
+      _cache.remove(key); // a later attempt may retry, once the cooldown has passed
+      _serverPausedUntil = _now().add(serverCooldown);
       return null;
     }
   }
