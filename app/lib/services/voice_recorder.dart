@@ -52,6 +52,10 @@ class VadTracker {
   Duration elapsed = Duration.zero;
   Duration? lastSpeechAt;
   double noiseFloor = -60;
+
+  /// How far above the background a sound must be to count as speech. 9 dB, not 12: in a loud room
+  /// a voice held at arm's length was missed.
+  static const speechMargin = 9.0;
   int _samples = 0;
 
   /// The speaker's own loudness (recent peak while talking). In a noisy room, chatter can sit more
@@ -82,7 +86,7 @@ class VadTracker {
       // absorbed into "background noise".
       noiseFloor += (level - noiseFloor) * 0.05;
     }
-    var threshold = math.max(-50.0, noiseFloor + 12);
+    var threshold = math.max(-50.0, noiseFloor + speechMargin);
     final peak = speechPeak;
     if (peak != null) threshold = math.max(threshold, peak - _belowVoice);
     if (level > threshold) {
@@ -205,9 +209,13 @@ class VoiceRecorder extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Done button: finish now with whatever was captured.
+  /// Done button: the person says they spoke, so send what was captured (at least one second).
+  /// In a loud room speech may never stand out from the noise; the server still checks the words
+  /// and says so if there were none.
   Future<void> finishNow() => _finish(
-      tracker?.heardSpeech ?? false ? RecordingEnd.finished : RecordingEnd.noSpeech);
+      (tracker?.heardSpeech ?? false) || (tracker?.elapsed ?? Duration.zero) >= const Duration(seconds: 1)
+          ? RecordingEnd.finished
+          : RecordingEnd.noSpeech);
 
   Future<void> stop(RecordingEnd reason) async {
     if (active) await _finish(reason);
