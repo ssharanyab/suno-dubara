@@ -23,6 +23,7 @@ dependencies:
   audioplayers: 6.6.0
   flutter_tts: 4.2.5
   path: 1.9.1
+  url_launcher: 6.3.1
 
 # record 5.2.1 pins record_linux 0.7.x, which no longer matches record_platform_interface 1.6
 # and breaks every native (Android/iOS) compile. Linux is not a target; 1.x matches the interface.

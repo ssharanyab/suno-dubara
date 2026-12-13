@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/format.dart';
 import '../../core/providers.dart';
@@ -64,6 +65,32 @@ class SummaryPage extends ConsumerWidget {
 
   final int conversationId;
   final bool justSaved;
+
+  /// Opens WhatsApp with the summary filled in; the person picks who gets it and presses send.
+  Future<void> _whatsApp(BuildContext context, Conversation c, List<SavedAction> actions) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Send to family on WhatsApp?'),
+        content: const Text('WhatsApp opens with this summary written in. You choose who gets it and press send. '
+            'It may include health, money or personal details.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Open WhatsApp')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final url = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(buildShareText(c, actions))}');
+    var opened = false;
+    try {
+      opened = await launchUrl(url, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open WhatsApp. Use “Copy summary to share” instead.')));
+    }
+  }
 
   Future<void> _copy(BuildContext context, Conversation c, List<SavedAction> actions) async {
     final ok = await showDialog<bool>(
@@ -197,8 +224,16 @@ class SummaryPage extends ConsumerWidget {
                 const SizedBox(height: 20),
                 TranscriptCard(transcript: c.transcript, originalTranscript: c.originalTranscript),
                 const SizedBox(height: 24),
-                if (c.state != 'draft')
+                if (c.state != 'draft') ...[
                   FilledButton.icon(
+                    onPressed: () => _whatsApp(context, c, actions),
+                    icon: const Icon(Icons.family_restroom),
+                    label: const Text('Send to family on WhatsApp'),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (c.state != 'draft')
+                  OutlinedButton.icon(
                     onPressed: () => _copy(context, c, actions),
                     icon: const Icon(Icons.copy),
                     label: const Text('Copy summary to share'),
