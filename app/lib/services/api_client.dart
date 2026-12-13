@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
@@ -60,10 +60,19 @@ class ApiClient {
   static const _configuredBase = String.fromEnvironment('API_BASE_URL');
 
   Uri get _base => _configuredBase.isEmpty
-      ? Uri.base.resolve('/api/')
+      ? _defaultBase
       : Uri.parse(_configuredBase.endsWith('/')
           ? _configuredBase
           : '$_configuredBase/');
+
+  /// Web: the same site. Mobile without --dart-define=API_BASE_URL: this computer's backend
+  /// (the Android emulator reaches it as 10.0.2.2). Real phones need API_BASE_URL.
+  static Uri get _defaultBase {
+    if (kIsWeb) return Uri.base.resolve('/api/');
+    return Uri.parse(defaultTargetPlatform == TargetPlatform.android
+        ? 'http://10.0.2.2:8000/api/'
+        : 'http://localhost:8000/api/');
+  }
 
   Future<TranscriptionResult> transcribe(Uint8List wav) async {
     final request = http.MultipartRequest('POST', _base.resolve('transcribe'))

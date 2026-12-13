@@ -54,6 +54,13 @@ class VadTracker {
   double noiseFloor = -60;
   int _samples = 0;
 
+  /// The speaker's own loudness (recent peak while talking). In a noisy room, chatter can sit more
+  /// than 12 dB above the floor all the time; once a voice is heard, "quiet" means clearly quieter
+  /// than that voice, so the recording still finishes when the person stops.
+  double? speechPeak;
+  static const _belowVoice = 15.0; // dB under the speaker's peak that counts as quiet
+  static const _peakDecayPerSecond = 1.0; // let the peak follow a speaker who moves away
+
   bool get heardSpeech => lastSpeechAt != null;
 
   Duration get quiet =>
@@ -75,8 +82,15 @@ class VadTracker {
       // absorbed into "background noise".
       noiseFloor += (level - noiseFloor) * 0.05;
     }
-    final threshold = math.max(-50.0, noiseFloor + 12);
-    if (level > threshold) lastSpeechAt = elapsed;
+    var threshold = math.max(-50.0, noiseFloor + 12);
+    final peak = speechPeak;
+    if (peak != null) threshold = math.max(threshold, peak - _belowVoice);
+    if (level > threshold) {
+      lastSpeechAt = elapsed;
+      // Adjusts only while the person talks, so quiet never drifts back into "speech".
+      final decayed = (peak ?? level) - _peakDecayPerSecond * step.inMilliseconds / 1000;
+      speechPeak = math.max(decayed, level);
+    }
     if (!heardSpeech && elapsed >= rules.noSpeechTimeout) return RecordingEnd.noSpeech;
     if (heardSpeech && quiet >= rules.finishAfter) return RecordingEnd.finished;
     if (elapsed >= rules.maxDuration) return RecordingEnd.finished;
@@ -126,6 +140,12 @@ class VoiceRecorder extends ChangeNotifier {
     tracker = VadTracker(rules);
     _done = Completer<RecordingResult>();
     final done = _done!;
+    // Phones (unlike browsers) never ask by themselves: every path into recording, such as
+    // answering a question after "Try this example", must ask for the microphone first.
+    if (!kIsWeb && !await requestPermission()) {
+      unawaited(_finish(RecordingEnd.unavailable));
+      return done.future;
+    }
     try {
       final stream = await _recorder.startStream(const RecordConfig(
         encoder: AudioEncoder.pcm16bits,

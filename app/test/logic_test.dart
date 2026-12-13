@@ -51,6 +51,18 @@ void main() {
       expect(t.countdown, isNull);
     });
 
+    test('a noisy room still finishes when the speaker stops', () {
+      final t = VadTracker(VadRules.conversation);
+      _feed(t, -55, const Duration(seconds: 1)); // quiet start
+      _feed(t, -18, const Duration(seconds: 4)); // the person talking close to the phone
+      // Venue chatter: well above the early floor, well below the speaker's voice.
+      RecordingEnd? end;
+      for (var i = 0; i < 60 && end == null; i++) {
+        end = t.add(i.isEven ? -36 : -40, _step);
+      }
+      expect(end, RecordingEnd.finished);
+    });
+
     test('answers finish after 3 s of quiet and keep short answers', () {
       final t = VadTracker(VadRules.answer);
       _feed(t, -70, const Duration(milliseconds: 500));
