@@ -280,3 +280,10 @@ def test_model_conflict_does_not_keep_one_of_the_choices():
                               transcript, "hi", SUN)
     assert out.items[0].amount is None and out.items[0].status == ItemStatus.conflicting
     assert out.questions[0].choices == ["2500", "3000"]
+
+
+def test_emergency_words_set_the_banner_even_if_the_model_missed_them():
+    transcript = "Papa ko seene mein dard ho raha hai, kal doctor ke paas jaana hai."
+    base = Extraction(context="c", emergency=False, items=[], questions=[])
+    assert apply_deterministic(base, transcript, "hi", SUN).emergency is True
+    assert apply_deterministic(base, "Kal blood test karana hai.", "hi", SUN).emergency is False

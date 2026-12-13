@@ -340,7 +340,10 @@ def apply_deterministic(extraction: Extraction, transcript: str, language: str |
             unique.append(q)
     questions = unique
     questions.sort(key=lambda q: rank.get(q.item_id, (RISK["other"], 1)))
-    return extraction.model_copy(update={"items": items, "questions": questions[:MAX_QUESTIONS]})
+    # Emergency words show the 112 banner whatever the model decided.
+    emergency = extraction.emergency or bool(EMERGENCY.search(transcript))
+    return extraction.model_copy(update={"items": items, "questions": questions[:MAX_QUESTIONS],
+                                         "emergency": emergency})
 
 
 # ---------------- limited mode: rule-based extraction ----------------
