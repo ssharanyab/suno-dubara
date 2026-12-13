@@ -77,6 +77,15 @@ class FakeApi extends ApiClient {
       const TranscriptionResult('', 'en', false);
 }
 
+class _BlockedMicRecorder extends VoiceRecorder {
+  @override
+  Future<bool> requestPermission() async => true;
+  @override
+  Future<RecordingResult> record(VadRules rules) async => const RecordingResult(RecordingEnd.unavailable);
+  @override
+  Future<void> stop(RecordingEnd reason) async {}
+}
+
 class FakeRecorder extends VoiceRecorder {
   @override
   Future<bool> requestPermission() async => false;
@@ -243,6 +252,9 @@ void main() {
     test('denied microphone offers typing; extraction errors keep the draft for retry', () async {
       await flow.start();
       expect(flow.stage, VoiceStage.permissionDenied);
+      expect(flow.micBlocked, isTrue);
+      flow.showTyping();
+      expect(flow.micBlocked, isFalse, reason: 'choosing to type is not a blocked microphone');
       api.failExtract = true;
       await flow.useTypedWords('Blood test next Monday');
       expect(flow.stage, VoiceStage.error);
@@ -253,6 +265,25 @@ void main() {
       api.failExtract = false;
       await flow.retry!();
       expect(flow.stage, VoiceStage.question);
+    });
+
+    test('a microphone that never starts explains itself instead of a generic error', () async {
+      final f = VoiceFlow(
+          api: api,
+          db: db,
+          speech: SpeechService(api),
+          recorder: _BlockedMicRecorder(),
+          prefs: () => const AppPrefs(voiceReplies: false));
+      await f.start();
+      expect(f.stage, VoiceStage.permissionDenied);
+      expect(f.micBlocked, isTrue);
+
+      await f.start(sample: true);
+      expect(f.stage, VoiceStage.question);
+      await f.listenForAnswer();
+      expect(f.typingOffered, isTrue);
+      expect(f.questionNote, VoiceFlow.micBlockedNote);
+      f.dispose();
     });
 
     test('nothing actionable offers Save as Note', () async {

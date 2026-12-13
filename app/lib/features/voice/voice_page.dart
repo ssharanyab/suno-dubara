@@ -390,11 +390,38 @@ class _VoicePageState extends ConsumerState<VoicePage> {
   Widget _typeInstead(BuildContext context) {
     return _list([
       const SizedBox(height: Space.l),
+      if (_flow.micBlocked) ...[
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(Space.m),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(Icons.mic_off_outlined, color: Theme.of(context).colorScheme.error),
+              const SizedBox(width: Space.m),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('The microphone is blocked', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: Space.s),
+                  Text(
+                    '1. Tap the icon to the left of the web address.\n'
+                    '2. Set Microphone to Allow, then reload the page.\n'
+                    '3. Tap “Try the microphone again”.\n'
+                    'If it still does not work, open the app in Chrome, or close other apps using the microphone.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: Space.l),
+      ],
       Text('Type what you heard', style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: Space.s),
       Text(
-        'Type here, or dictate into this box with Wispr Flow. To use the microphone, allow it in the '
-        'browser’s address bar, then tap “Try the microphone again”.',
+        _flow.micBlocked
+            ? 'For now, type here, or dictate into this box with Wispr Flow.'
+            : 'Type here, or dictate into this box with Wispr Flow. To use the microphone, allow it in the '
+                'browser’s address bar, then tap “Try the microphone again”.',
         style: Theme.of(context).textTheme.bodyMedium,
       ),
       const SizedBox(height: Space.l),

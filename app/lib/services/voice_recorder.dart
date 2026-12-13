@@ -34,7 +34,9 @@ class VadRules {
   final Duration maxDuration;
 }
 
-enum RecordingEnd { finished, noSpeech, cancelled, failed }
+/// [unavailable]: the microphone never started (blocked by the browser, no device, or in use).
+/// [failed]: it started, then stopped with an error.
+enum RecordingEnd { finished, noSpeech, cancelled, failed, unavailable }
 
 class RecordingResult {
   const RecordingResult(this.end, [this.wav]);
@@ -147,7 +149,7 @@ class VoiceRecorder extends ChangeNotifier {
       _timer = Timer.periodic(_step, (_) => _tick());
     } catch (error) {
       debugPrint('Microphone could not start: ${error.runtimeType}: $error');
-      _finish(RecordingEnd.failed);
+      _finish(RecordingEnd.unavailable);
     }
     notifyListeners();
     return done.future;

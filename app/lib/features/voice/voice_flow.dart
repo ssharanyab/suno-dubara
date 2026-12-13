@@ -83,6 +83,11 @@ class VoiceFlow extends ChangeNotifier {
   int get questionTotal => _queue.length.clamp(0, 5);
   int _reasks = 0;
   bool typingOffered = false;
+
+  /// True when the typing screen is shown because the browser would not give us the microphone.
+  bool micBlocked = false;
+  static const micBlockedNote =
+      'This browser is not letting the app use the microphone. You can type your answer instead.';
   bool micOpen = false;
   bool busy = false;
   String? questionNote;
@@ -148,7 +153,7 @@ class VoiceFlow extends ChangeNotifier {
     // Ask for the microphone first; then record straight away (no greeting, no beep).
     final allowed = await recorder.requestPermission();
     if (_disposed) return;
-    if (!allowed) return _set(VoiceStage.permissionDenied);
+    if (!allowed) return _micUnavailable();
     return recordConversation();
   }
 
@@ -180,6 +185,8 @@ class VoiceFlow extends ChangeNotifier {
       case RecordingEnd.noSpeech:
         _set(VoiceStage.tryAgain,
             'We didn’t hear any words. Try again when you’re ready.');
+      case RecordingEnd.unavailable:
+        _micUnavailable();
       case RecordingEnd.failed:
         retry = recordConversation;
         _set(VoiceStage.error,
@@ -217,7 +224,15 @@ class VoiceFlow extends ChangeNotifier {
     }
   }
 
-  void showTyping() => _set(VoiceStage.permissionDenied);
+  void showTyping() {
+    micBlocked = false;
+    _set(VoiceStage.permissionDenied);
+  }
+
+  void _micUnavailable() {
+    micBlocked = true;
+    _set(VoiceStage.permissionDenied);
+  }
 
   Future<void> useTypedWords(String text) async {
     final words = text.trim();
@@ -327,6 +342,10 @@ class VoiceFlow extends ChangeNotifier {
     switch (result.end) {
       case RecordingEnd.noSpeech:
         questionNote = 'Microphone closed. Tap “Answer by voice”, choose an option, or type.';
+        _notify();
+      case RecordingEnd.unavailable:
+        typingOffered = true;
+        questionNote = micBlockedNote;
         _notify();
       case RecordingEnd.failed:
         typingOffered = true;
@@ -659,7 +678,7 @@ class VoiceFlow extends ChangeNotifier {
     extraction = null;
     lastWav = null;
     final allowed = await recorder.requestPermission();
-    if (!allowed) return _set(VoiceStage.permissionDenied);
+    if (!allowed) return _micUnavailable();
     await recordConversation();
   }
 
